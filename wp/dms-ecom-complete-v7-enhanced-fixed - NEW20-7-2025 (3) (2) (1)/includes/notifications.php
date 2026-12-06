@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 /**
  * Notifications: tables, admin UI, and REST endpoints (tokens + inbox)
  */
