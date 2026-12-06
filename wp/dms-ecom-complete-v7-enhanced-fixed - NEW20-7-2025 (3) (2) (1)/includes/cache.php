@@ -19,63 +19,28 @@ class CacheManager {
      * Set cache with proper prefix
      */
     public static function set($key, $value, $expiry = null) {
-        $expiry = $expiry ?? self::$default_expiry;
-        $full_key = self::$prefix . sanitize_key($key);
-        
-        return wp_cache_set($full_key, $value, self::$group, $expiry);
+        return \DMS_Cache_Manager::set('catalog', $key, $value, $expiry ?? self::$default_expiry);
     }
     
     /**
      * Get cache
      */
     public static function get($key) {
-        $full_key = self::$prefix . sanitize_key($key);
-        $cached = wp_cache_get($full_key, self::$group);
-        
-        if ($cached === false) {
-            // Try transient as fallback
-            $cached = get_transient($full_key);
-        }
-        
-        return $cached;
+        return \DMS_Cache_Manager::get('catalog', $key);
     }
     
     /**
      * Delete cache
      */
     public static function delete($key) {
-        $full_key = self::$prefix . sanitize_key($key);
-        wp_cache_delete($full_key, self::$group);
-        delete_transient($full_key);
-        return true;
+        return \DMS_Cache_Manager::delete('catalog', $key);
     }
     
     /**
      * Flush all DMS cache
      */
     public static function flush() {
-        global $wpdb;
-        
-        // Delete all DMS transients
-        $wpdb->query(
-            "DELETE FROM {$wpdb->options} 
-             WHERE option_name LIKE '_transient_%dms_%' 
-             OR option_name LIKE '_transient_%lpco_dms_%'
-             OR option_name LIKE '_transient_timeout_%dms_%'"
-        );
-
-        $wpdb->query(
-            "DELETE FROM {$wpdb->options} 
-             WHERE option_name LIKE '_transient_timeout_%lpco_dms_%'"
-        );
-        
-        // Also try to flush object cache
-        wp_cache_flush();
-
-        if (function_exists('\\lpco_dms_flush_catalog_api_cache')) {
-            \lpco_dms_flush_catalog_api_cache();
-        }
-        
+        \DMS_Cache_Manager::invalidate_all();
         \dms_ecom_log('info', 'All DMS caches flushed');
         return true;
     }
@@ -84,19 +49,7 @@ class CacheManager {
      * Cache decorator pattern
      */
     public static function remember($key, $callback, $expiry = null) {
-        // Try to get from cache
-        $cached = self::get($key);
-        if ($cached !== false) {
-            return $cached;
-        }
-        
-        // Call the callback to get fresh data
-        $value = call_user_func($callback);
-        
-        // Store in cache
-        self::set($key, $value, $expiry);
-        
-        return $value;
+        return \DMS_Cache_Manager::remember('catalog', $key, $callback, $expiry ?? self::$default_expiry);
     }
     
     /**
@@ -209,18 +162,10 @@ class CacheManager {
      * Get cache statistics
      */
     public static function get_stats() {
-        global $wpdb;
-        
-        $total_cache = $wpdb->get_var(
-            "SELECT COUNT(*) FROM {$wpdb->options} 
-             WHERE option_name LIKE '_transient_%dms_%'"
-        );
-        
-        return [
-            'total_cache_items' => intval($total_cache),
+        return array_merge(\DMS_Cache_Manager::metrics(), [
             'cache_prefix' => self::$prefix,
             'default_expiry' => self::$default_expiry,
             'timestamp' => current_time('mysql')
-        ];
+        ]);
     }
 }

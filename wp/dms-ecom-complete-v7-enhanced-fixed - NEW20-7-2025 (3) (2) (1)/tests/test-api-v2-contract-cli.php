@@ -31,7 +31,7 @@ if (strpos((string) $controller, "'posts_per_page' => -1") !== false) {
     fwrite(STDERR, "FAIL: V2 controller contains an unbounded product query\n");
     exit(1);
 }
-foreach (array('X-Request-ID', 'X-Payload-Bytes', 'Server-Timing', 'query_count', 'dms_api_request_metrics') as $metric_contract) {
+foreach (array('X-Request-ID', 'X-Payload-Bytes', 'Server-Timing', 'query_count', 'database_duration_ms', 'cache_hit_ratio', 'is_error', 'dms_api_request_metrics') as $metric_contract) {
     if (strpos((string) $middleware, $metric_contract) === false) {
         fwrite(STDERR, "FAIL: API middleware missing {$metric_contract}\n");
         exit(1);

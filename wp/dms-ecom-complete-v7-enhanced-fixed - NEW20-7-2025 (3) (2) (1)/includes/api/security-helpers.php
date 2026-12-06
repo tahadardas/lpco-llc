@@ -127,6 +127,9 @@ function lpco_dms_bump_api_cache_version($bucket = 'catalog') {
     $versions = lpco_dms_get_api_cache_versions();
     $versions[$bucket] = $next;
     lpco_dms_set_api_cache_versions($versions);
+    if (class_exists('DMS_Cache_Manager')) {
+        DMS_Cache_Manager::invalidate($bucket);
+    }
     return $next;
 }
 }
@@ -182,8 +185,7 @@ function lpco_dms_guest_cache_get($key) {
 if (!function_exists('lpco_dms_guest_cache_set')) {
 function lpco_dms_guest_cache_set($key, $value, $ttl = 300) {
     if ($key) {
-        wp_cache_set($key, $value, 'dms_api', $ttl);
-        set_transient($key, $value, $ttl);
+        lpco_dms_api_cache_set($key, $value, $ttl);
     }
 }
 }
@@ -242,6 +244,10 @@ function lpco_dms_api_cache_get($key) {
         return false;
     }
 
+    if (class_exists('DMS_Cache_Manager')) {
+        return DMS_Cache_Manager::get('catalog', $key);
+    }
+
     $cached = wp_cache_get($key, 'dms_api');
     if ($cached !== false) {
         return $cached;
@@ -254,9 +260,13 @@ function lpco_dms_api_cache_get($key) {
 if (!function_exists('lpco_dms_api_cache_set')) {
 function lpco_dms_api_cache_set($key, $value, $ttl = 300) {
     if ($key) {
+        if (class_exists('DMS_Cache_Manager')) {
+            return DMS_Cache_Manager::set('catalog', $key, $value, $ttl);
+        }
         wp_cache_set($key, $value, 'dms_api', $ttl);
         set_transient($key, $value, $ttl);
     }
+    return true;
 }
 }
 

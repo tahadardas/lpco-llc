@@ -10,6 +10,7 @@ if (!defined('ABSPATH')) exit;
 // Load API Foundations Early (to prevent TypeError during early REST requests)
 require_once plugin_dir_path(__FILE__) . 'includes/api/contracts.php';
 require_once plugin_dir_path(__FILE__) . 'includes/api/utils.php';
+require_once plugin_dir_path(__FILE__) . 'includes/core/cache/class-dms-cache-manager.php';
 require_once plugin_dir_path(__FILE__) . 'includes/api/security-helpers.php';
 
 /**

@@ -31,6 +31,8 @@ final class DMS_API_Middleware {
             'request_id' => $request_id,
             'correlation_id' => $correlation_id,
             'query_count' => isset($wpdb->num_queries) ? (int) $wpdb->num_queries : 0,
+            'query_log_count' => isset($wpdb->queries) && is_array($wpdb->queries) ? count($wpdb->queries) : null,
+            'cache_metrics' => class_exists('DMS_Cache_Manager') ? DMS_Cache_Manager::metrics() : array(),
         );
         return $result;
     }
@@ -43,6 +45,8 @@ final class DMS_API_Middleware {
         $meta = self::metadata($request);
         $duration_ms = max(0, (microtime(true) - (float) $meta['start']) * 1000);
         $query_count = max(0, (isset($wpdb->num_queries) ? (int) $wpdb->num_queries : 0) - (int) ($meta['query_count'] ?? 0));
+        $database_duration_ms = self::database_duration_ms($wpdb, $meta);
+        $cache_metrics = self::cache_metrics_since((array) ($meta['cache_metrics'] ?? array()));
         $payload_bytes = 0;
         $status = 500;
         if ($response instanceof WP_HTTP_Response) {
@@ -53,9 +57,16 @@ final class DMS_API_Middleware {
             $payload_bytes = strlen((string) $payload);
             $response->header('X-Payload-Bytes', (string) $payload_bytes);
             if ((defined('WP_DEBUG') && WP_DEBUG) || apply_filters('dms_api_expose_server_timing', false, $request)) {
+                $timings = array(
+                    'app;dur=' . number_format($duration_ms, 2, '.', ''),
+                    'sql;desc="' . $query_count . ' queries"',
+                );
+                if ($database_duration_ms !== null) {
+                    $timings[] = 'db;dur=' . number_format($database_duration_ms, 2, '.', '');
+                }
                 $response->header(
                     'Server-Timing',
-                    'app;dur=' . number_format($duration_ms, 2, '.', '') . ', sql;desc="' . $query_count . ' queries"'
+                    implode(', ', $timings)
                 );
             }
             if (strpos((string) $request->get_route(), '/dms/v2') === 0 && $response->get_status() >= 400) {
@@ -71,8 +82,13 @@ final class DMS_API_Middleware {
             'method' => (string) $request->get_method(),
             'status' => $status,
             'duration_ms' => round($duration_ms, 2),
+            'database_duration_ms' => $database_duration_ms === null ? null : round($database_duration_ms, 2),
             'query_count' => $query_count,
             'payload_bytes' => $payload_bytes,
+            'cache_hits' => $cache_metrics['hits'],
+            'cache_misses' => $cache_metrics['misses'],
+            'cache_hit_ratio' => $cache_metrics['hit_ratio'],
+            'is_error' => $status >= 400 ? 1 : 0,
             'request_id' => (string) $meta['request_id'],
             'correlation_id' => (string) $meta['correlation_id'],
         ), $request, $response);
@@ -121,7 +137,39 @@ final class DMS_API_Middleware {
             return self::$requests[$key];
         }
         $fallback_id = function_exists('wp_generate_uuid4') ? wp_generate_uuid4() : uniqid('dms-', true);
-        return array('start' => microtime(true), 'request_id' => $fallback_id, 'correlation_id' => $fallback_id, 'query_count' => 0);
+        return array(
+            'start' => microtime(true),
+            'request_id' => $fallback_id,
+            'correlation_id' => $fallback_id,
+            'query_count' => 0,
+            'query_log_count' => null,
+            'cache_metrics' => array(),
+        );
+    }
+
+    private static function database_duration_ms($wpdb, $meta) {
+        if (!isset($wpdb->queries) || !is_array($wpdb->queries) || !isset($meta['query_log_count'])) {
+            return null;
+        }
+        $duration = 0.0;
+        foreach (array_slice($wpdb->queries, (int) $meta['query_log_count']) as $query) {
+            if (is_array($query) && isset($query[1]) && is_numeric($query[1])) {
+                $duration += (float) $query[1];
+            }
+        }
+        return max(0.0, $duration * 1000);
+    }
+
+    private static function cache_metrics_since($before) {
+        $after = class_exists('DMS_Cache_Manager') ? DMS_Cache_Manager::metrics() : array();
+        $hits = max(0, (int) ($after['hits'] ?? 0) - (int) ($before['hits'] ?? 0));
+        $misses = max(0, (int) ($after['misses'] ?? 0) - (int) ($before['misses'] ?? 0));
+        $lookups = $hits + $misses;
+        return array(
+            'hits' => $hits,
+            'misses' => $misses,
+            'hit_ratio' => $lookups > 0 ? round($hits / $lookups, 4) : 0.0,
+        );
     }
 
     private static function key($request) {
