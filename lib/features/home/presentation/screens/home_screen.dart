@@ -123,10 +123,9 @@ class _HomeScreenState extends State<HomeScreen> {
         ...state.latestProducts,
         ...state.products.take(8),
       ],
-      productLimit: 24,
-      imageLimit: 32,
-      includeGallery: true,
-      galleryImagesPerProduct: 2,
+      productLimit: 12,
+      imageLimit: 12,
+      includeGallery: false,
     );
   }
 

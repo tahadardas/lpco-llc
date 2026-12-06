@@ -4,7 +4,7 @@ Last updated: 2026-12-06
 
 ## Active phase
 
-Phase 7/8 — Flutter network engineering and local-first catalogue synchronization (implemented locally; device/staging verification pending).
+Phase 9 — Flutter UI performance (implemented locally; device profiling pending).
 
 Current work order:
 
@@ -19,6 +19,7 @@ Phase 2 was committed locally as `fdedfe4`.
 Phase 3/4 was committed locally as `eba6b7f`.
 Phase 5 was committed locally as `60d6ea3`.
 Phase 6 was committed locally as `0d7737c`.
+Phase 7/8 was committed locally as `253db87`.
 
 ## Confirmed findings
 
@@ -100,6 +101,17 @@ Phase 6 was committed locally as `0d7737c`.
 - Made home-banner and layout reads fall back to local data when the API is unavailable.
 - Added focused regression coverage for batch indexes, concurrent writes, relationship moves, deletes/search cleanup, incremental sync, revision cursors, and one-request home bootstrap.
 
+## Phase 9 implementation
+
+- Reordered `ProductCubit` initialization so Hive products and each cached home section render before catalogue-revision or remote work.
+- Replaced the all-or-nothing UI `Future.wait` with independently guarded section updates and logical request cancellation through monotonic request IDs.
+- Prevented responses from an old query/session scope from overwriting newer state and invalidated pending work when the scope or cubit changes.
+- Integrated V2 home bootstrap into the actual home-state path; V1 section calls remain as rollout fallbacks.
+- Coalesced slider, featured, and manual-latest IDs into one lightweight product request and stopped requesting galleries for list cards.
+- Made search initialization read cached categories before the revision check and refresh categories/revision in the background; the existing debounce and stale-result guard remain active.
+- Reduced home image preloading to 12 first-card thumbnails instead of preloading gallery images for 24 products.
+- Added direct cubit regression tests proving local-first rendering and stale-response rejection.
+
 ## Local tool constraints
 
 - Flutter 3.44.9 and Dart 3.12.2 are available.
@@ -129,6 +141,8 @@ Phase 6 was committed locally as `0d7737c`.
 - `tests/test-notification-jobs-cli.php` — synchronous-send and job-control regression guard.
 - Flutter reachability, refresh-coordinator, product-repository, Hive catalogue/search files — health probing, scoped incremental synchronization, local-first caching, and home bootstrap.
 - `test/features/products/data/repositories/product_repository_brand_order_test.dart` — local-index, catalogue-change, and home-bootstrap regression coverage.
+- Flutter product/search cubits and home image-preload settings — local-first rendering, independent sections, request freshness, and bounded image work.
+- `test/features/products/presentation/cubit/product_cubit_local_first_test.dart` — local-first and stale-response regression coverage.
 - Apple-review branch files were reconciled into the working tree while preserving local service-centre changes; unrelated files remain unstaged.
 
 ## Verification log
@@ -151,10 +165,11 @@ Phase 6 was committed locally as `0d7737c`.
 - Asynchronous notification source regression suite passed; live FCM/Action Scheduler delivery and retry behavior remain pending a safe staging site.
 - Focused Phase 7/8 Dart analysis passed with no issues; product repository/local store regression suite passed all 15 tests.
 - Live health/bootstrap/change-stream verification remains pending deployment of the new plugin to a disposable WordPress staging site; V1 fallbacks remain active until then.
+- Focused Phase 9 Dart analysis passed; 2 ProductCubit local-first tests, 5 search/filter tests, and the affected catalogue/home widget tests passed.
 
 ## Last repository baseline
 
 - Local branch base: `7866d85578a6d7ca02409ff38f274733706f092a`
 - Base branch: `origin/agent/apple-review-compliance`
-- Latest hardening commit: `0d7737c` (`feat(notifications): queue durable batched push delivery`).
+- Latest hardening commit: `253db87` (`feat(flutter): add incremental local-first catalog sync`).
 - No remote push has been performed.

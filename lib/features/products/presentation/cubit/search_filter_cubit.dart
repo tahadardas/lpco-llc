@@ -177,10 +177,22 @@ class SearchFilterCubit extends Cubit<SearchFilterState> {
     );
 
     final scope = await _resolveUserScope(isGuest);
-    await _repository.syncCatalogRevision(guest: isGuest);
     List<CategoryModel> categories = state.categories;
     try {
-      categories = await _repository.getCategories(guest: isGuest);
+      final cachedCategories = await _repository.getCachedCategories(
+        guest: isGuest,
+      );
+      if (cachedCategories.isNotEmpty) categories = cachedCategories;
+    } catch (_) {}
+    unawaited(
+      _repository.syncCatalogRevision(guest: isGuest).catchError((_) => false),
+    );
+    try {
+      if (categories.isEmpty) {
+        categories = await _repository.getCategories(guest: isGuest);
+      } else {
+        unawaited(_refreshCategoriesInBackground(isGuest, scope));
+      }
     } catch (_) {}
 
     final normalizedCuratedSlug = _activeCuratedCategorySlug;
@@ -267,15 +279,30 @@ class SearchFilterCubit extends Cubit<SearchFilterState> {
     await search(reset: true, persistRecent: false);
   }
 
+  Future<void> _refreshCategoriesInBackground(
+    bool isGuest,
+    String scope,
+  ) async {
+    try {
+      final categories = await _repository.getCategories(guest: isGuest);
+      if (isClosed || state.userScope != scope || categories.isEmpty) return;
+      _emitSafe(state.copyWith(categories: categories));
+    } catch (_) {}
+  }
+
   Future<void> refresh({bool forceRemote = true}) async {
     if (kDebugMode) {
       debugPrint('[SEARCH_FILTER_CUBIT] refresh forceRemote=$forceRemote');
     }
     if (forceRemote) {
       try {
-        final revisionChanged = await _repository.syncCatalogRevision(guest: state.isGuest);
+        final revisionChanged = await _repository.syncCatalogRevision(
+          guest: state.isGuest,
+        );
         if (kDebugMode) {
-          debugPrint('[SEARCH_FILTER_CUBIT] syncCatalogRevision result: changed=$revisionChanged');
+          debugPrint(
+            '[SEARCH_FILTER_CUBIT] syncCatalogRevision result: changed=$revisionChanged',
+          );
         }
       } catch (e) {
         if (kDebugMode) {
@@ -485,7 +512,11 @@ class SearchFilterCubit extends Cubit<SearchFilterState> {
     _emitSafe(state.copyWith(recentSearches: const <String>[]));
   }
 
-  Future<void> search({required bool reset, bool persistRecent = true, bool forceRefresh = false}) async {
+  Future<void> search({
+    required bool reset,
+    bool persistRecent = true,
+    bool forceRefresh = false,
+  }) async {
     if (isClosed) return;
     final runId = ++_requestId;
     final requestQuery = reset ? state.query.copyWith(page: 1) : state.query;

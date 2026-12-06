@@ -1635,16 +1635,7 @@ class ProductRepository {
   }) async {
     final reachability = _reachabilityService.current;
     if (reachability.status == ReachabilityStatus.offline) {
-      final cached = _storageService.settingsBox.get(
-        'home_bootstrap_layout_${guest ? 'guest' : 'user'}',
-      );
-      if (cached is String && cached.isNotEmpty) {
-        try {
-          return HomeLayoutConfig.fromJson(
-            Map<String, dynamic>.from(jsonDecode(cached) as Map),
-          );
-        } catch (_) {}
-      }
+      return getCachedHomeLayoutConfig(guest: guest);
     }
     try {
       final response = await _dioClient.dio.get(
@@ -1672,6 +1663,22 @@ class ProductRepository {
       }
       return const HomeLayoutConfig();
     }
+  }
+
+  Future<HomeLayoutConfig> getCachedHomeLayoutConfig({
+    bool guest = true,
+  }) async {
+    final cached = _storageService.settingsBox.get(
+      'home_bootstrap_layout_${guest ? 'guest' : 'user'}',
+    );
+    if (cached is String && cached.isNotEmpty) {
+      try {
+        return HomeLayoutConfig.fromJson(
+          Map<String, dynamic>.from(jsonDecode(cached) as Map),
+        );
+      } catch (_) {}
+    }
+    return const HomeLayoutConfig();
   }
 
   Future<void> syncCatalogSnapshot({bool guest = true}) async {
