@@ -36,6 +36,7 @@ add_action('rest_api_init', function () {
             'date_from' => array('sanitize_callback' => 'sanitize_text_field'),
             'date_to' => array('sanitize_callback' => 'sanitize_text_field'),
             'sort' => array('sanitize_callback' => 'sanitize_text_field'),
+            'warehouse' => array('sanitize_callback' => 'sanitize_text_field'),
             'page' => array('sanitize_callback' => 'absint', 'default' => 1),
             'per_page' => array('sanitize_callback' => 'absint', 'default' => 25),
         ),
@@ -931,6 +932,55 @@ if (!function_exists('dms_admin_order_summary_payload')) {
     }
 }
 
+if (!function_exists('dms_admin_order_warehouse_meta_group')) {
+    /**
+     * Builds an HPOS/legacy compatible order-meta condition.
+     *
+     * Order warehouse codes are persisted at order level by OrderService, so
+     * authorization is applied by the data store before pagination.
+     */
+    function dms_admin_order_warehouse_meta_group($codes, $mixed_only = false) {
+        $group = array('relation' => 'OR');
+        if ($mixed_only) {
+            foreach (array('warehouse_code', 'dms_warehouse_code') as $key) {
+                $group[] = array('key' => $key, 'value' => 'mixed', 'compare' => '=');
+            }
+            return $group;
+        }
+
+        foreach (array_values(array_unique(array_filter(array_map('strval', (array) $codes)))) as $code) {
+            $code = trim($code);
+            if ($code === '') {
+                continue;
+            }
+            foreach (array('warehouse_code', 'dms_warehouse_code') as $key) {
+                $group[] = array('key' => $key, 'value' => $code, 'compare' => '=');
+            }
+            foreach (array('warehouse_codes', 'dms_warehouse_codes') as $key) {
+                $group[] = array('key' => $key, 'value' => '"' . $code . '"', 'compare' => 'LIKE');
+            }
+        }
+        return $group;
+    }
+}
+
+if (!function_exists('dms_admin_order_query_warehouse_meta')) {
+    function dms_admin_order_query_warehouse_meta($requested_warehouse, $allowed_warehouses) {
+        $requested_warehouse = trim((string) $requested_warehouse);
+        $allowed_warehouses = array_values(array_unique(array_filter(array_map('strval', (array) $allowed_warehouses))));
+        $meta_query = array('relation' => 'AND');
+        if (!empty($allowed_warehouses)) {
+            $meta_query[] = dms_admin_order_warehouse_meta_group($allowed_warehouses);
+        }
+        if ($requested_warehouse === 'mixed') {
+            $meta_query[] = dms_admin_order_warehouse_meta_group(array(), true);
+        } elseif ($requested_warehouse !== '') {
+            $meta_query[] = dms_admin_order_warehouse_meta_group(array($requested_warehouse));
+        }
+        return count($meta_query) > 1 ? $meta_query : array();
+    }
+}
+
 if (!function_exists('dms_admin_get_orders')) {
     function dms_admin_get_orders(WP_REST_Request $request) {
         $search = dms_admin_safe_string($request->get_param('search'));
@@ -958,43 +1008,42 @@ if (!function_exists('dms_admin_get_orders')) {
         $allowed_warehouses = function_exists('dms_admin_allowed_warehouses_for_current_user')
             ? dms_admin_allowed_warehouses_for_current_user()
             : array();
-        $needs_manual = $search !== '' || !in_array($sort, array('', 'date_desc', 'date_asc'), true) || $warehouse !== '' || !empty($allowed_warehouses);
-        if ($needs_manual) {
-            $orders = wc_get_orders(array(
-                'limit' => 500, // Hard limit for manual processing to prevent DB exhaustion
-                'status' => $statuses,
-                'return' => 'objects',
-                'orderby' => 'date',
-                'order' => 'DESC',
-                'date_created' => $date_range,
-            ));
-
-            $orders = array_values(array_filter($orders, function ($order) use ($search, $warehouse) {
-                if (!dms_admin_order_matches_search($order, $search)) {
-                    return false;
-                }
-                return function_exists('dms_admin_order_matches_warehouse')
-                    ? dms_admin_order_matches_warehouse($order, $warehouse)
-                    : true;
-            }));
-            dms_admin_sort_orders($orders, $sort === '' ? 'date_desc' : $sort);
-
-            $total = count($orders);
-            $orders = array_slice($orders, ($page - 1) * $per_page, $per_page);
-            return dms_admin_list_response(array_map('dms_admin_order_summary_payload', $orders), $page, $per_page, $total);
+        if ($warehouse !== '' && $warehouse !== 'mixed' && !empty($allowed_warehouses) && !in_array($warehouse, $allowed_warehouses, true)) {
+            return new WP_Error('rest_forbidden_warehouse', __('ليس لديك صلاحية للوصول إلى هذا المستودع', 'dms-ecom'), array('status' => 403));
         }
 
+        $sort_map = array(
+            '' => array('date', 'DESC'),
+            'date_desc' => array('date', 'DESC'),
+            'date_asc' => array('date', 'ASC'),
+            'total_desc' => array('total', 'DESC'),
+            'total_asc' => array('total', 'ASC'),
+        );
+        $sort_config = isset($sort_map[$sort]) ? $sort_map[$sort] : $sort_map[''];
         $query_args = array(
             'limit' => $per_page,
             'page' => $page,
             'paginate' => true,
             'status' => $statuses,
             'return' => 'objects',
-            'orderby' => 'date',
-            'order' => $sort === 'date_asc' ? 'ASC' : 'DESC',
+            'orderby' => $sort_config[0],
+            'order' => $sort_config[1],
         );
         if ($date_range !== '') {
             $query_args['date_created'] = $date_range;
+        }
+        $warehouse_meta_query = dms_admin_order_query_warehouse_meta($warehouse, $allowed_warehouses);
+        if (!empty($warehouse_meta_query)) {
+            $query_args['meta_query'] = $warehouse_meta_query;
+        }
+        if ($search !== '') {
+            $matching_ids = function_exists('wc_order_search')
+                ? array_values(array_unique(array_filter(array_map('absint', (array) wc_order_search($search)))))
+                : array();
+            if (empty($matching_ids)) {
+                return dms_admin_list_response(array(), $page, $per_page, 0, 0);
+            }
+            $query_args['include'] = $matching_ids;
         }
 
         $result = wc_get_orders($query_args);
@@ -1127,6 +1176,12 @@ if (!function_exists('dms_admin_update_order_status')) {
         $order = wc_get_order($order_id);
         if (!$order) {
             return new WP_Error('order_not_found', __('Order not found', 'dms-ecom'), array('status' => 404));
+        }
+        if (function_exists('dms_admin_order_matches_warehouse') && !dms_admin_order_matches_warehouse($order, '')) {
+            return new WP_Error('rest_forbidden', __('ليس لديك صلاحية للوصول', 'dms-ecom'), array('status' => 403));
+        }
+        if (!current_user_can('edit_shop_order', $order_id) && !current_user_can('manage_woocommerce') && !current_user_can('manage_options')) {
+            return new WP_Error('rest_forbidden', __('ليس لديك صلاحية لتعديل الطلب', 'dms-ecom'), array('status' => 403));
         }
 
         $body = $request->get_json_params();

@@ -4,7 +4,7 @@ Last updated: 2026-12-06
 
 ## Active phase
 
-Phase 9 — Flutter UI performance (implemented locally; device profiling pending).
+Phase 10 — administration performance and authorization (implemented locally; HPOS staging verification pending).
 
 Current work order:
 
@@ -20,6 +20,7 @@ Phase 3/4 was committed locally as `eba6b7f`.
 Phase 5 was committed locally as `60d6ea3`.
 Phase 6 was committed locally as `0d7737c`.
 Phase 7/8 was committed locally as `253db87`.
+Phase 9 was committed locally as `e70c809`.
 
 ## Confirmed findings
 
@@ -112,6 +113,15 @@ Phase 7/8 was committed locally as `253db87`.
 - Reduced home image preloading to 12 first-card thumbnails instead of preloading gallery images for 24 products.
 - Added direct cubit regression tests proving local-first rendering and stale-response rejection.
 
+## Phase 10 implementation
+
+- Removed the administrative path that loaded up to 500 order objects and then searched, filtered, sorted, and paginated them in PHP.
+- Delegated customer/order search to the WooCommerce order data store through `wc_order_search`, then used one paginated `wc_get_orders` query for status, date, total/date ordering, and matching IDs.
+- Applied allowed/requested warehouse conditions as order-meta query clauses before pagination so unauthorized orders are not loaded and discarded afterward.
+- Added explicit rejection for requests targeting a warehouse outside the current administrator's allowed scope.
+- Added warehouse-scope and `edit_shop_order` capability checks before an order status can be changed.
+- Preserved the V1 response envelope and pagination fields and added a source regression guard for the bounded query path.
+
 ## Local tool constraints
 
 - Flutter 3.44.9 and Dart 3.12.2 are available.
@@ -143,6 +153,7 @@ Phase 7/8 was committed locally as `253db87`.
 - `test/features/products/data/repositories/product_repository_brand_order_test.dart` — local-index, catalogue-change, and home-bootstrap regression coverage.
 - Flutter product/search cubits and home image-preload settings — local-first rendering, independent sections, request freshness, and bounded image work.
 - `test/features/products/presentation/cubit/product_cubit_local_first_test.dart` — local-first and stale-response regression coverage.
+- `includes/admin-endpoints.php` and `tests/test-admin-orders-query-cli.php` — server-side administrative order querying, warehouse authorization, and regression guards.
 - Apple-review branch files were reconciled into the working tree while preserving local service-centre changes; unrelated files remain unstaged.
 
 ## Verification log
@@ -166,10 +177,11 @@ Phase 7/8 was committed locally as `253db87`.
 - Focused Phase 7/8 Dart analysis passed with no issues; product repository/local store regression suite passed all 15 tests.
 - Live health/bootstrap/change-stream verification remains pending deployment of the new plugin to a disposable WordPress staging site; V1 fallbacks remain active until then.
 - Focused Phase 9 Dart analysis passed; 2 ProductCubit local-first tests, 5 search/filter tests, and the affected catalogue/home widget tests passed.
+- Phase 10 PHP lint and the administrative order-query regression suite passed. Live HPOS/legacy query-plan, result-parity, and latency checks remain pending a disposable WooCommerce database.
 
 ## Last repository baseline
 
 - Local branch base: `7866d85578a6d7ca02409ff38f274733706f092a`
 - Base branch: `origin/agent/apple-review-compliance`
-- Latest hardening commit: `253db87` (`feat(flutter): add incremental local-first catalog sync`).
+- Latest hardening commit: `e70c809` (`perf(flutter): render catalog state local first`).
 - No remote push has been performed.
