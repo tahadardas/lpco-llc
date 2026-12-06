@@ -6,6 +6,7 @@
 $root = dirname(__DIR__);
 $controller = file_get_contents($root . '/includes/api/v2/class-dms-v2-controller.php');
 $v1_routes = file_get_contents($root . '/includes/api/catalog-routes.php');
+$middleware = file_get_contents($root . '/includes/api/middleware/class-dms-api-middleware.php');
 $openapi = file_get_contents(dirname($root, 2) . '/docs/api/openapi-dms-v2.yaml');
 
 foreach (array('/health', '/home-bootstrap', '/catalog/changes', '/products/(?P<id>\d+)') as $route) {
@@ -29,6 +30,12 @@ foreach (array('/dms/v2/health:', '/dms/v2/home-bootstrap:', '/dms/v2/catalog/ch
 if (strpos((string) $controller, "'posts_per_page' => -1") !== false) {
     fwrite(STDERR, "FAIL: V2 controller contains an unbounded product query\n");
     exit(1);
+}
+foreach (array('X-Request-ID', 'X-Payload-Bytes', 'Server-Timing', 'query_count', 'dms_api_request_metrics') as $metric_contract) {
+    if (strpos((string) $middleware, $metric_contract) === false) {
+        fwrite(STDERR, "FAIL: API middleware missing {$metric_contract}\n");
+        exit(1);
+    }
 }
 
 fwrite(STDOUT, "PASS: V1 compatibility and V2/OpenAPI route contracts\n");

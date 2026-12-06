@@ -17,6 +17,7 @@ final class DMS_API_Middleware {
     }
 
     public static function begin_request($result, $server, $request) {
+        global $wpdb;
         if (!($request instanceof WP_REST_Request) || strpos((string) $request->get_route(), '/dms/') !== 0) {
             return $result;
         }
@@ -29,23 +30,33 @@ final class DMS_API_Middleware {
             'start' => microtime(true),
             'request_id' => $request_id,
             'correlation_id' => $correlation_id,
+            'query_count' => isset($wpdb->num_queries) ? (int) $wpdb->num_queries : 0,
         );
         return $result;
     }
 
     public static function finish_request($response, $server, $request) {
+        global $wpdb;
         if (!($request instanceof WP_REST_Request) || strpos((string) $request->get_route(), '/dms/') !== 0) {
             return $response;
         }
         $meta = self::metadata($request);
         $duration_ms = max(0, (microtime(true) - (float) $meta['start']) * 1000);
+        $query_count = max(0, (isset($wpdb->num_queries) ? (int) $wpdb->num_queries : 0) - (int) ($meta['query_count'] ?? 0));
+        $payload_bytes = 0;
+        $status = 500;
         if ($response instanceof WP_HTTP_Response) {
+            $status = (int) $response->get_status();
             $response->header('X-Request-ID', (string) $meta['request_id']);
             $response->header('X-Correlation-ID', (string) $meta['correlation_id']);
             $payload = wp_json_encode($response->get_data());
-            $response->header('X-Payload-Bytes', (string) strlen((string) $payload));
+            $payload_bytes = strlen((string) $payload);
+            $response->header('X-Payload-Bytes', (string) $payload_bytes);
             if ((defined('WP_DEBUG') && WP_DEBUG) || apply_filters('dms_api_expose_server_timing', false, $request)) {
-                $response->header('Server-Timing', 'app;dur=' . number_format($duration_ms, 2, '.', ''));
+                $response->header(
+                    'Server-Timing',
+                    'app;dur=' . number_format($duration_ms, 2, '.', '') . ', sql;desc="' . $query_count . ' queries"'
+                );
             }
             if (strpos((string) $request->get_route(), '/dms/v2') === 0 && $response->get_status() >= 400) {
                 $data = $response->get_data();
@@ -55,6 +66,16 @@ final class DMS_API_Middleware {
                 }
             }
         }
+        do_action('dms_api_request_metrics', array(
+            'route' => (string) $request->get_route(),
+            'method' => (string) $request->get_method(),
+            'status' => $status,
+            'duration_ms' => round($duration_ms, 2),
+            'query_count' => $query_count,
+            'payload_bytes' => $payload_bytes,
+            'request_id' => (string) $meta['request_id'],
+            'correlation_id' => (string) $meta['correlation_id'],
+        ), $request, $response);
         unset(self::$requests[self::key($request)]);
         return $response;
     }
@@ -100,7 +121,7 @@ final class DMS_API_Middleware {
             return self::$requests[$key];
         }
         $fallback_id = function_exists('wp_generate_uuid4') ? wp_generate_uuid4() : uniqid('dms-', true);
-        return array('start' => microtime(true), 'request_id' => $fallback_id, 'correlation_id' => $fallback_id);
+        return array('start' => microtime(true), 'request_id' => $fallback_id, 'correlation_id' => $fallback_id, 'query_count' => 0);
     }
 
     private static function key($request) {

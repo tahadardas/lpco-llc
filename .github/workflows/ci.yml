@@ -24,10 +24,12 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: "3.44.9"
           channel: stable
+          cache: true
 
       - name: Pub get
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Analyze
         run: flutter analyze
@@ -38,8 +40,8 @@ jobs:
       - name: Build APK (Debug)
         run: flutter build apk --debug
 
-  php-lint:
-    name: PHP Syntax
+  php-quality:
+    name: PHP Syntax and Regression
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -63,3 +65,92 @@ jobs:
           find "$plugin_dir" -type f -name '*.php' -print0 | while IFS= read -r -d '' file; do
             php -l "$file"
           done
+
+      - name: Run plugin CLI regression suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          plugin_dir="wp/dms-ecom-complete-v7-enhanced-fixed - NEW20-7-2025 (3) (2) (1)"
+          find "$plugin_dir/tests" -maxdepth 1 -type f -name 'test-*-cli.php' -print0 | sort -z | while IFS= read -r -d '' test_file; do
+            echo "Running $test_file"
+            php "$test_file"
+          done
+
+  wordpress-integration:
+    name: WordPress and WooCommerce Integration
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_DATABASE: wordpress_test
+          MARIADB_USER: wordpress
+          MARIADB_PASSWORD: wordpress
+          MARIADB_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          extensions: mysqli
+          tools: wp-cli
+
+      - name: Install WordPress and WooCommerce
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wordpress"
+          cd "$RUNNER_TEMP/wordpress"
+          wp core download --version=6.7.2
+          wp config create \
+            --dbname=wordpress_test \
+            --dbuser=wordpress \
+            --dbpass=wordpress \
+            --dbhost=127.0.0.1:3306 \
+            --skip-check
+          wp config set JWT_AUTH_SECRET_KEY 'ci-only-secret-not-for-production'
+          wp core install \
+            --url=http://localhost:8080 \
+            --title='LPCO CI' \
+            --admin_user=ci_admin \
+            --admin_password='CI-Only-Password-123!' \
+            --admin_email=ci@example.test \
+            --skip-email
+          wp plugin install woocommerce --version=9.9.5 --activate
+
+      - name: Activate LPCO plugin and verify REST contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          plugin_dir="wp/dms-ecom-complete-v7-enhanced-fixed - NEW20-7-2025 (3) (2) (1)"
+          target="$RUNNER_TEMP/wordpress/wp-content/plugins/lpco-commerce"
+          cp -R "$GITHUB_WORKSPACE/$plugin_dir" "$target"
+          cd "$RUNNER_TEMP/wordpress"
+          wp plugin activate lpco-commerce
+          wp eval '
+            $health = rest_do_request(new WP_REST_Request("GET", "/dms/v2/health"));
+            $health_data = $health->get_data();
+            if ($health->get_status() !== 200 || !is_array($health_data) || ($health_data["status"] ?? "") !== "ok") {
+                fwrite(STDERR, "V2 health contract failed\n");
+                exit(1);
+            }
+            $home_request = new WP_REST_Request("GET", "/dms/v2/home-bootstrap");
+            $home_request->set_param("guest", 1);
+            $home = rest_do_request($home_request);
+            $home_data = $home->get_data();
+            if ($home->get_status() !== 200 || !is_array($home_data) || !array_key_exists("catalog_revision", $home_data)) {
+                fwrite(STDERR, "V2 home-bootstrap contract failed\n");
+                exit(1);
+            }
+            echo "WordPress/WooCommerce V2 integration smoke passed.\n";
+          '

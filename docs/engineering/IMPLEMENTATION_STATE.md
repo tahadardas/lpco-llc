@@ -4,7 +4,7 @@ Last updated: 2026-12-06
 
 ## Active phase
 
-Phase 10 — administration performance and authorization (implemented locally; HPOS staging verification pending).
+Phase 11/12 — infrastructure runbook, observability, and CI quality gates (implemented locally; hosted CI/staging execution pending).
 
 Current work order:
 
@@ -21,6 +21,7 @@ Phase 5 was committed locally as `60d6ea3`.
 Phase 6 was committed locally as `0d7737c`.
 Phase 7/8 was committed locally as `253db87`.
 Phase 9 was committed locally as `e70c809`.
+Phase 10 was committed locally as `a08a554`.
 
 ## Confirmed findings
 
@@ -122,6 +123,15 @@ Phase 9 was committed locally as `e70c809`.
 - Added warehouse-scope and `edit_shop_order` capability checks before an order status can be changed.
 - Preserved the V1 response envelope and pagination fields and added a source regression guard for the bounded query path.
 
+## Phase 11/12 implementation
+
+- Extended DMS REST metrics with per-request SQL-query count, payload bytes, status, duration, request/correlation IDs, an opt-in `Server-Timing` header, and the `dms_api_request_metrics` integration hook.
+- Added an operations runbook for Redis object cache, OPcache, PHP-FPM, HTTP2/compression, CDN safety, MySQL slow-query analysis, staged rollout, and non-destructive rollback.
+- Added a parameterized PowerShell staging harness that records sample count, error rate, P50/P95/max latency, and average payload bytes without embedding credentials.
+- Pinned CI to Flutter 3.44.9/Dart from that SDK, enforced the lockfile, retained analyze/test/build gates, and runs every isolated PHP CLI regression suite.
+- Added a MariaDB-backed WordPress 6.7.2 + WooCommerce 9.9.5 integration job that activates the plugin and exercises V2 health/home-bootstrap contracts.
+- Kept PHPStan/WPCS as an explicit remaining local gate: this checkout has no Composer project, configurations, or binaries, and no new analysis dependencies were added automatically.
+
 ## Local tool constraints
 
 - Flutter 3.44.9 and Dart 3.12.2 are available.
@@ -154,6 +164,9 @@ Phase 9 was committed locally as `e70c809`.
 - Flutter product/search cubits and home image-preload settings — local-first rendering, independent sections, request freshness, and bounded image work.
 - `test/features/products/presentation/cubit/product_cubit_local_first_test.dart` — local-first and stale-response regression coverage.
 - `includes/admin-endpoints.php` and `tests/test-admin-orders-query-cli.php` — server-side administrative order querying, warehouse authorization, and regression guards.
+- `includes/api/middleware/class-dms-api-middleware.php` — safe REST timing, SQL count, payload, and metrics-sink instrumentation.
+- `docs/operations/WORDPRESS_PERFORMANCE.md` and `tools/performance/measure-api.ps1` — optional infrastructure and repeatable staging measurement guidance.
+- `.github/workflows/ci.yml` — pinned Flutter gates, PHP regression suites, and real WordPress/WooCommerce integration smoke tests.
 - Apple-review branch files were reconciled into the working tree while preserving local service-centre changes; unrelated files remain unstaged.
 
 ## Verification log
@@ -178,10 +191,11 @@ Phase 9 was committed locally as `e70c809`.
 - Live health/bootstrap/change-stream verification remains pending deployment of the new plugin to a disposable WordPress staging site; V1 fallbacks remain active until then.
 - Focused Phase 9 Dart analysis passed; 2 ProductCubit local-first tests, 5 search/filter tests, and the affected catalogue/home widget tests passed.
 - Phase 10 PHP lint and the administrative order-query regression suite passed. Live HPOS/legacy query-plan, result-parity, and latency checks remain pending a disposable WooCommerce database.
+- Phase 11 middleware PHP lint, V2 contract regression, and PowerShell harness syntax checks passed. The GitHub-hosted WordPress integration job has not been claimed as passed until it runs remotely.
 
 ## Last repository baseline
 
 - Local branch base: `7866d85578a6d7ca02409ff38f274733706f092a`
 - Base branch: `origin/agent/apple-review-compliance`
-- Latest hardening commit: `e70c809` (`perf(flutter): render catalog state local first`).
+- Latest hardening commit: `a08a554` (`perf(admin): query orders with server-side filters`).
 - No remote push has been performed.
