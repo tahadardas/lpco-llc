@@ -184,17 +184,6 @@ function lpco_dms_auth_cache_key($prefix, $request, $user_id, $group, $currency)
 }
 }
 
-if (!function_exists('dms_send_private_cache_headers')) {
-function dms_send_private_cache_headers() {
-    if (headers_sent()) return;
-    header('Content-Type: application/json; charset=UTF-8');
-    header('X-Content-Type-Options: nosniff');
-    header('Cache-Control: private, no-store, no-cache, max-age=0, must-revalidate');
-    header('Pragma: no-cache');
-    header('Vary: Authorization, X-Device-Token', false);
-}
-}
-
 // Apply fail-safe HTTP cache isolation to every authenticated DMS response.
 add_filter('rest_post_dispatch', function($response, $server, $request) {
     if (!($request instanceof WP_REST_Request)) {
@@ -491,26 +480,6 @@ if (!function_exists('dms_permission_jwt')) {
         return lpco_dms_verify_app_token_auth($request);
     }
 }
-if (!function_exists('dms_send_cache_headers')) {
-function dms_send_cache_headers($etag_key, $last_modified = null) {
-    if (headers_sent()) return;
-    $etag = '"' . md5((string) $etag_key) . '"';
-    header('Content-Type: application/json; charset=UTF-8');
-    header('X-Content-Type-Options: nosniff');
-    header('Cache-Control: public, max-age=60, s-maxage=300');
-    header('ETag: ' . $etag);
-    if (!empty($last_modified)) {
-        $timestamp = is_numeric($last_modified) ? intval($last_modified) : strtotime((string) $last_modified);
-        if ($timestamp) header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $timestamp) . ' GMT');
-    }
-    $if_none_match = isset($_SERVER['HTTP_IF_NONE_MATCH']) ? trim($_SERVER['HTTP_IF_NONE_MATCH']) : '';
-    if ($if_none_match && $if_none_match === $etag) {
-        status_header(304);
-        exit;
-    }
-}
-}
-
 /**
  * Handle CORS for Flutter Web development.
  * Allows custom headers and preflight (OPTIONS) requests.

@@ -4,7 +4,7 @@ Last updated: 2026-12-06
 
 ## Active phase
 
-Phase 1 — critical trust boundaries and order integrity (implemented and locally verified).
+Phase 2 — WordPress backend architecture (implemented locally; runtime staging verification pending).
 
 Current work order:
 
@@ -12,7 +12,9 @@ Current work order:
 2. Make order idempotency atomic and scoped to the authenticated customer.
 3. Harden authentication/session handling without changing the configured ten-year JWT lifetime.
 4. Isolate authenticated caches by user/pricing context.
-5. Continue through API, data, performance, Flutter, integration, and release phases after committing the verified critical path locally.
+5. Continue through database/catalog performance, API, Flutter, integration, and release phases.
+
+Phase 1 was committed locally as `4ba1ebb`.
 
 ## Confirmed findings
 
@@ -44,6 +46,15 @@ Current work order:
 - Disabled authenticated HTTP disk caching, restricted automatic retries to safe/idempotent requests, and retained offline user-scoped catalogue storage.
 - Added structured stale-price and order-in-progress handling to queued Flutter orders.
 
+## Phase 2 implementation
+
+- Added a request-aware plugin bootstrap under `includes/core/bootstrap/` while preserving the original file order and public hooks.
+- Isolated admin page renderers, import/export handlers, notification administration, and product-order CSV handlers from ordinary REST/frontend requests.
+- Kept shared WooCommerce hooks and REST administration endpoints loaded outside `is_admin()` so API behavior remains available.
+- Consolidated cache headers, post-meta batching, attachment/term helpers, product-query priming, product age/order helpers, and manual ordering helpers into `api/utils.php`.
+- Removed duplicate `function_exists` implementations from catalogue/security files so include order no longer selects behavior.
+- Added a CLI regression guard that verifies admin-only isolation and duplicate API function ownership.
+
 ## Local tool constraints
 
 - Flutter 3.44.9 and Dart 3.12.2 are available.
@@ -60,6 +71,8 @@ Current work order:
 - DMS bootstrap/API files — module loading, JWT validation, cache isolation, private response headers, and authenticated catalogue context.
 - `lib/core/session/network_session_context.dart` plus session/storage/network files — credential isolation and secure token persistence.
 - Flutter order repository and focused PHP/Flutter tests — structured conflict handling and regression coverage.
+- `includes/core/bootstrap/class-dms-plugin-bootstrap.php` — request-aware shared/admin loading.
+- `tests/test-bootstrap-architecture-cli.php` — architecture ownership regression guard.
 - Apple-review branch files were reconciled into the working tree while preserving local service-centre changes; unrelated files remain unstaged.
 
 ## Verification log
@@ -75,9 +88,12 @@ Current work order:
 - Flutter order data/model/service tests: 20 passed.
 - Full WordPress/WooCommerce integration and real database load measurements remain pending because no disposable WordPress staging runtime or WP-CLI connection is available locally.
 - No dependency versions were changed by the hardening work.
+- Phase 2 PHP syntax checks and the bootstrap/helper ownership regression test passed.
+- PHPStan discovery found no Composer project, PHPStan configuration, or executable. No analysis dependency was added because dependency upgrades/additions are outside the current authorization.
 
 ## Last repository baseline
 
 - Local branch base: `7866d85578a6d7ca02409ff38f274733706f092a`
 - Base branch: `origin/agent/apple-review-compliance`
-- No hardening commit or remote push has been created yet.
+- Latest hardening commit: `4ba1ebb` (`feat(security): enforce authoritative orders and session isolation`).
+- No remote push has been performed.
