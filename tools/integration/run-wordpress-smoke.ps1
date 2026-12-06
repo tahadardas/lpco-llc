@@ -1,6 +1,10 @@
 param(
     [string]$PluginPath = "D:\lpco-llc-main\wp\dms-ecom-complete-v7-enhanced-fixed - NEW20-7-2025 (3) (2) (1)",
-    [switch]$KeepEnvironment
+    [switch]$KeepEnvironment,
+    [switch]$SkipSmoke,
+    [switch]$EnableBenchmarkMetrics,
+    [ValidateRange(0, 65535)]
+    [int]$HostPort = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,14 +80,24 @@ try {
     }
 
     $configExtra = "define('JWT_AUTH_SECRET_KEY', 'ci-only-secret-not-for-production');"
-    Invoke-Docker run -d --name $wordpressContainer --network $network `
-        -e WORDPRESS_DB_HOST=database:3306 `
-        -e WORDPRESS_DB_USER=wordpress `
-        -e WORDPRESS_DB_PASSWORD=wordpress `
-        -e WORDPRESS_DB_NAME=wordpress_test `
-        -e "WORDPRESS_CONFIG_EXTRA=$configExtra" `
-        -v "${wordpressVolume}:/var/www/html" `
-        'wordpress:6.7.2-php8.2-apache'
+    if ($EnableBenchmarkMetrics) {
+        $configExtra += " define('SAVEQUERIES', true);"
+    }
+    $wordpressArguments = @(
+        'run', '-d', '--name', $wordpressContainer,
+        '--network', $network,
+        '-e', 'WORDPRESS_DB_HOST=database:3306',
+        '-e', 'WORDPRESS_DB_USER=wordpress',
+        '-e', 'WORDPRESS_DB_PASSWORD=wordpress',
+        '-e', 'WORDPRESS_DB_NAME=wordpress_test',
+        '-e', "WORDPRESS_CONFIG_EXTRA=$configExtra",
+        '-v', "${wordpressVolume}:/var/www/html"
+    )
+    if ($HostPort -gt 0) {
+        $wordpressArguments += @('-p', "${HostPort}:80")
+    }
+    $wordpressArguments += 'wordpress:6.7.2-php8.2-apache'
+    Invoke-Docker @wordpressArguments
 
     $wordpressReady = $false
     for ($attempt = 0; $attempt -lt 30; $attempt++) {
@@ -109,9 +123,23 @@ try {
     Invoke-Docker exec $wordpressContainer mkdir -p /var/www/html/wp-content/plugins/lpco-commerce
     Invoke-Docker cp "${PluginPath}\." "${wordpressContainer}:/var/www/html/wp-content/plugins/lpco-commerce"
     Invoke-Docker exec $wordpressContainer chown -R www-data:www-data /var/www/html/wp-content/plugins/lpco-commerce
-    Invoke-Docker exec $wordpressContainer php /tmp/wp-cli.phar plugin activate lpco-commerce --path=/var/www/html --allow-root
-    Invoke-Docker cp $smokeScript "${wordpressContainer}:/tmp/lpco-wordpress-smoke.php"
-    Invoke-Docker exec $wordpressContainer php /tmp/wp-cli.phar eval-file /tmp/lpco-wordpress-smoke.php --path=/var/www/html --allow-root
+    if ($EnableBenchmarkMetrics) {
+        Invoke-Docker exec $wordpressContainer mkdir -p /var/www/html/wp-content/mu-plugins
+        Invoke-Docker cp 'D:\lpco-llc-main\tools\performance\wordpress-benchmark-metrics.php' "${wordpressContainer}:/var/www/html/wp-content/mu-plugins/lpco-benchmark-metrics.php"
+        Invoke-Docker exec $wordpressContainer chown www-data:www-data /var/www/html/wp-content/mu-plugins/lpco-benchmark-metrics.php
+    }
+    & docker exec $wordpressContainer php /tmp/wp-cli.phar plugin activate lpco-commerce --path=/var/www/html --allow-root
+    if ($LASTEXITCODE -ne 0) {
+        & docker exec $wordpressContainer php /tmp/wp-cli.phar plugin is-active lpco-commerce --path=/var/www/html --allow-root
+        if ($LASTEXITCODE -ne 0) {
+            throw 'LPCO plugin activation failed.'
+        }
+        Write-Warning 'Plugin activation emitted output but the plugin is active.'
+    }
+    if (-not $SkipSmoke) {
+        Invoke-Docker cp $smokeScript "${wordpressContainer}:/tmp/lpco-wordpress-smoke.php"
+        Invoke-Docker exec $wordpressContainer php /tmp/wp-cli.phar eval-file /tmp/lpco-wordpress-smoke.php --path=/var/www/html --allow-root
+    }
 
     Invoke-Docker exec $wordpressContainer php /tmp/wp-cli.phar core version --path=/var/www/html --allow-root
     Invoke-Docker exec $wordpressContainer php /tmp/wp-cli.phar plugin get woocommerce --field=version --path=/var/www/html --allow-root
@@ -122,5 +150,8 @@ try {
     } else {
         Write-Output "WORDPRESS_CONTAINER=$wordpressContainer"
         Write-Output "DATABASE_CONTAINER=$databaseContainer"
+        if ($HostPort -gt 0) {
+            Write-Output "WORDPRESS_URL=http://localhost:$HostPort"
+        }
     }
 }
