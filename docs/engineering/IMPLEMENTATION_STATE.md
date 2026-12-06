@@ -132,6 +132,13 @@ Phase 10 was committed locally as `a08a554`.
 - Added a MariaDB-backed WordPress 6.7.2 + WooCommerce 9.9.5 integration job that activates the plugin and exercises V2 health/home-bootstrap contracts.
 - Kept PHPStan/WPCS as an explicit remaining local gate: this checkout has no Composer project, configurations, or binaries, and no new analysis dependencies were added automatically.
 
+## Phase 13 release preparation
+
+- Added `docs/release/UPGRADE_AND_ROLLBACK.md` with additive-migration, staged rollout, acceptance, and non-destructive rollback procedures.
+- Created and structurally verified an installable `LPCO-Commerce-7.1.0-Hardened.zip` with one `lpco-commerce` top-level directory and the main plugin entry point.
+- Verified the Android release configuration finds the original `key.properties`, all required signing fields, the original upload keystore, and Firebase configuration without printing any secret values.
+- Ran the complete Flutter static-analysis and test gates. Release APK assembly is currently blocked before signing because the workstation's required Android NDK `28.2.13676358` installation is incomplete and has no `source.properties`; the project and signing files were not changed to work around the environment failure.
+
 ## Local tool constraints
 
 - Flutter 3.44.9 and Dart 3.12.2 are available.
@@ -192,10 +199,14 @@ Phase 10 was committed locally as `a08a554`.
 - Focused Phase 9 Dart analysis passed; 2 ProductCubit local-first tests, 5 search/filter tests, and the affected catalogue/home widget tests passed.
 - Phase 10 PHP lint and the administrative order-query regression suite passed. Live HPOS/legacy query-plan, result-parity, and latency checks remain pending a disposable WooCommerce database.
 - Phase 11 middleware PHP lint, V2 contract regression, and PowerShell harness syntax checks passed. The GitHub-hosted WordPress integration job has not been claimed as passed until it runs remotely.
+- Final PHP gate passed: all 64 plugin PHP files linted successfully and all 10 CLI suites passed.
+- Final Flutter gate passed: `flutter analyze` reported no issues and all 165 Flutter tests passed.
+- WordPress release ZIP structure and main plugin entry point were verified; SHA-256 is recorded with the local release artifact.
+- Android release signing inputs are present and wired correctly. `flutter build apk --release` reached Gradle but failed because the local NDK package is malformed; no APK success or signature verification is claimed.
 
 ## Last repository baseline
 
 - Local branch base: `7866d85578a6d7ca02409ff38f274733706f092a`
 - Base branch: `origin/agent/apple-review-compliance`
-- Latest hardening commit: `a08a554` (`perf(admin): query orders with server-side filters`).
+- Latest hardening commit before release documentation: `d91c49e` (`chore(ci): add integration and performance gates`).
 - No remote push has been performed.
