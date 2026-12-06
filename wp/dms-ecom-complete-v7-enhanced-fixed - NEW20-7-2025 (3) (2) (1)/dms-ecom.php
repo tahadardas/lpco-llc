@@ -33,6 +33,7 @@ require_once DMS_ECOM_PATH . 'includes/core/database/class-dms-database-migrator
 require_once DMS_ECOM_PATH . 'includes/modules/catalog/class-dms-catalog-read-model.php';
 require_once DMS_ECOM_PATH . 'includes/modules/catalog/class-dms-product-dto-factory.php';
 require_once DMS_ECOM_PATH . 'includes/modules/notifications/class-dms-notification-job-service.php';
+require_once DMS_ECOM_PATH . 'includes/modules/notifications/class-dms-email-job-service.php';
 
 DMS_Database_Migrator::register(__FILE__);
 DMS_Catalog_Read_Model::register_hooks();

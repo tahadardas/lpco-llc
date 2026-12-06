@@ -476,8 +476,15 @@ function dms_submit_job_application($request) {
         sanitize_textarea_field($params['message'] ?? '')
     );
     
-    $sent = wp_mail($to, $subject, $message);
-    if (!$sent) return new WP_Error('email_failed', 'Unable to send job application email.', array('status' => 500));
+    $job_id = dms_queue_email(
+        $to,
+        $subject,
+        $message,
+        array(),
+        array(),
+        'job-application:' . hash('sha256', $ip . '|' . sanitize_email($params['email']) . '|' . $message)
+    );
+    if (!$job_id) return new WP_Error('email_queue_failed', 'Unable to queue job application email.', array('status' => 500));
     
-    return array('success' => true, 'message' => 'Job application submitted successfully');
+    return array('success' => true, 'message' => 'Job application submitted successfully', 'job_id' => $job_id);
 }

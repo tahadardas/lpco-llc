@@ -97,7 +97,14 @@ function dms_ecom_send_admin_email($subject, $message, $attachments = array(), $
         }
     }
 
-    return wp_mail($admin_emails, $subject, $message, $normalized_headers, $normalized_attachments);
+    return dms_queue_email(
+        $admin_emails,
+        $subject,
+        $message,
+        $normalized_headers,
+        $normalized_attachments,
+        'admin-email:' . hash('sha256', (string) $subject . '|' . (string) $message)
+    );
 }
 }
 
