@@ -4,7 +4,9 @@ Last updated: 2026-12-06
 
 ## Active phase
 
-Phase 11/12 — infrastructure runbook, observability, and CI quality gates (implemented locally; hosted CI/staging execution pending).
+Phase 13 — final release verification. Engineering phases 1–12 are implemented
+and verified locally. Android APK assembly remains blocked by the workstation's
+malformed NDK 28.2 package; it will not be repaired without explicit approval.
 
 Current work order:
 
@@ -22,6 +24,10 @@ Phase 6 was committed locally as `0d7737c`.
 Phase 7/8 was committed locally as `253db87`.
 Phase 9 was committed locally as `e70c809`.
 Phase 10 was committed locally as `a08a554`.
+Infrastructure/CI/release documentation was committed through `26d8933`.
+Central cache and asynchronous mail work was committed as `75ff0b2` and `ee995f0`.
+Quality normalization and disposable integration were committed as `df836f4` and `66ff6c1`.
+Legacy callback repair and measured performance tooling were committed as `0fa8e49` and `04fb755`.
 
 ## Confirmed findings
 
@@ -126,16 +132,21 @@ Phase 10 was committed locally as `a08a554`.
 ## Phase 11/12 implementation
 
 - Extended DMS REST metrics with per-request SQL-query count, payload bytes, status, duration, request/correlation IDs, an opt-in `Server-Timing` header, and the `dms_api_request_metrics` integration hook.
+- Added one versioned cache manager for catalogue, categories, brands, pricing, inventory, and home-layout domains, with persistent-object-cache preference, transient fallback, negative caching, short stampede locks, targeted invalidation, and hit/miss/set/delete/lock metrics.
+- Replaced broad cache flushing and transient-table deletion on ordinary updates with versioned domain invalidation.
+- Added a durable background email queue with deduplication, retry/backoff, cleanup, Action Scheduler support, and a WP-Cron fallback; non-critical admin, job-application, and Sham Cash email paths no longer block the request.
 - Added an operations runbook for Redis object cache, OPcache, PHP-FPM, HTTP2/compression, CDN safety, MySQL slow-query analysis, staged rollout, and non-destructive rollback.
-- Added a parameterized PowerShell staging harness that records sample count, error rate, P50/P95/max latency, and average payload bytes without embedding credentials.
+- Added a parameterized PowerShell staging harness that records sample count, logical API errors, content-type failures, P50/P95/max latency, payload bytes, SQL-query count, database time, and application time without embedding credentials.
 - Pinned CI to Flutter 3.44.9/Dart from that SDK, enforced the lockfile, retained analyze/test/build gates, and runs every isolated PHP CLI regression suite.
-- Added a MariaDB-backed WordPress 6.7.2 + WooCommerce 9.9.5 integration job that activates the plugin and exercises V2 health/home-bootstrap contracts.
-- Kept PHPStan/WPCS as an explicit remaining local gate: this checkout has no Composer project, configurations, or binaries, and no new analysis dependencies were added automatically.
+- Added and locally ran a MariaDB-backed WordPress 6.7.2 + WooCommerce 9.9.5 integration test that activates the plugin, creates additive schema, dispatches repaired V1 callbacks, and exercises V2 health/home-bootstrap contracts.
+- Added a deterministic 240-product benchmark fixture and measured the baseline/current plugin in isolated Docker environments; results and limitations are in `docs/performance/BEFORE_AFTER.md`.
+- Ran PHPStan 2.4.0 level 5 successfully on the 11 critical hardening modules using an external isolated tool directory; the full legacy plugin scan still reports 168 existing issues.
+- Ran WordPress Coding Standards 3.4.1 over the plugin and normalized the hardening modules; the full legacy source still contains 54,616 errors and 2,687 warnings and is recorded as remaining debt rather than hidden.
 
 ## Phase 13 release preparation
 
 - Added `docs/release/UPGRADE_AND_ROLLBACK.md` with additive-migration, staged rollout, acceptance, and non-destructive rollback procedures.
-- Created and structurally verified an installable `LPCO-Commerce-7.1.0-Hardened.zip` with one `lpco-commerce` top-level directory and the main plugin entry point.
+- Created and structurally verified an installable `LPCO-Commerce-7.1.0-Hardened.zip` with 71 entries, one `lpco-commerce` top-level directory, and the main plugin entry point. Current SHA-256: `0F5E4B75C56564F67667C9691CC666F9321C8FB40C413CA18465D7AD5C959B85`.
 - Verified the Android release configuration finds the original `key.properties`, all required signing fields, the original upload keystore, and Firebase configuration without printing any secret values.
 - Ran the complete Flutter static-analysis and test gates. Release APK assembly is currently blocked before signing because the workstation's required Android NDK `28.2.13676358` installation is incomplete and has no `source.properties`; the project and signing files were not changed to work around the environment failure.
 
@@ -143,8 +154,9 @@ Phase 10 was committed locally as `a08a554`.
 
 - Flutter 3.44.9 and Dart 3.12.2 are available.
 - PHP is available through XAMPP with `php.exe -n`; the installed `php.ini` has invalid root-relative extension paths, so verification intentionally bypasses it.
-- Composer, WP-CLI, and Semgrep executables are not currently available on this workstation.
-- WordPress runtime/database performance measurements cannot be claimed until a WordPress test environment or WP-CLI access is available.
+- Composer 2.11.3, PHPStan 2.4.0, WPCS 3.4.1, PHPCS 3.13.6, WordPress stubs, and WooCommerce stubs are installed under an external isolated tooling directory; no project dependency or lockfile was changed.
+- Docker Desktop supplied disposable WordPress 6.7.2, WooCommerce 9.9.5, MariaDB 10.11, and checksum-verified WP-CLI 2.12.0 test environments. No production site was touched.
+- Android NDK `28.2.13676358` is malformed and lacks `source.properties`. The healthy installed NDK 29 was not substituted because that would change the approved build environment.
 
 ## Files changed in the hardening program
 
@@ -173,40 +185,32 @@ Phase 10 was committed locally as `a08a554`.
 - `includes/admin-endpoints.php` and `tests/test-admin-orders-query-cli.php` — server-side administrative order querying, warehouse authorization, and regression guards.
 - `includes/api/middleware/class-dms-api-middleware.php` — safe REST timing, SQL count, payload, and metrics-sink instrumentation.
 - `docs/operations/WORDPRESS_PERFORMANCE.md` and `tools/performance/measure-api.ps1` — optional infrastructure and repeatable staging measurement guidance.
+- `includes/core/cache/class-dms-cache-manager.php` and `tests/test-cache-manager-cli.php` — versioned domains, stampede/negative caching, targeted invalidation, and metrics regression guards.
+- `includes/modules/notifications/class-dms-email-job-service.php` and `tests/test-email-jobs-cli.php` — durable non-critical email delivery and source guards.
+- `tools/integration/run-wordpress-smoke.ps1`, `tools/integration/wordpress-smoke.php`, and `tests/test-php-output-safety-cli.php` — fresh-install integration, callback dispatch, and BOM/output safety.
+- `tools/performance/seed-wordpress-catalog.php`, `tools/performance/wordpress-benchmark-metrics.php`, and `docs/performance/BEFORE_AFTER.md` — deterministic fixture, disposable instrumentation, and measured results.
+- `tools/release/package-wordpress.ps1` — reproducible, structure-validated WordPress ZIP packaging.
 - `.github/workflows/ci.yml` — pinned Flutter gates, PHP regression suites, and real WordPress/WooCommerce integration smoke tests.
 - Apple-review branch files were reconciled into the working tree while preserving local service-centre changes; unrelated files remain unstaged.
 
 ## Verification log
 
-- WordPress project triage: completed; DMS classified as a WordPress plugin.
-- Static source inspection of order creation, catalogue pricing, Flutter order payloads, and unit resolution: completed.
-- PHP syntax checks: passed for the new modules, modified API files, and new CLI regression tests using PHP 8.2 with `-n`.
-- Isolated PHP regression suites: pricing, atomic idempotency, JWT hardening, and authenticated cache isolation passed.
-- Existing password-management PHP suite: all 15 scenarios passed.
-- Focused Dart static analysis for the modified network/session/order files: no issues.
-- Flutter session tests: 10 passed.
-- Flutter account-deletion service tests: 2 passed.
-- Flutter order data/model/service tests: 20 passed.
-- Full WordPress/WooCommerce integration and real database load measurements remain pending because no disposable WordPress staging runtime or WP-CLI connection is available locally.
-- No dependency versions were changed by the hardening work.
-- Phase 2 PHP syntax checks and the bootstrap/helper ownership regression test passed.
-- PHPStan discovery found no Composer project, PHPStan configuration, or executable. No analysis dependency was added because dependency upgrades/additions are outside the current authorization.
-- Catalogue read-model CLI regression suite passed. Live `dbDelta`, Action Scheduler, query-plan (`EXPLAIN`), and Before/After SQL/latency measurements remain pending a disposable WordPress/WooCommerce database.
-- V1 compatibility/V2/OpenAPI contract regression suite passed; live HTTP integration, ETag, and rate-limit tests remain pending a WordPress REST staging runtime.
-- Asynchronous notification source regression suite passed; live FCM/Action Scheduler delivery and retry behavior remain pending a safe staging site.
-- Focused Phase 7/8 Dart analysis passed with no issues; product repository/local store regression suite passed all 15 tests.
-- Live health/bootstrap/change-stream verification remains pending deployment of the new plugin to a disposable WordPress staging site; V1 fallbacks remain active until then.
-- Focused Phase 9 Dart analysis passed; 2 ProductCubit local-first tests, 5 search/filter tests, and the affected catalogue/home widget tests passed.
-- Phase 10 PHP lint and the administrative order-query regression suite passed. Live HPOS/legacy query-plan, result-parity, and latency checks remain pending a disposable WooCommerce database.
-- Phase 11 middleware PHP lint, V2 contract regression, and PowerShell harness syntax checks passed. The GitHub-hosted WordPress integration job has not been claimed as passed until it runs remotely.
-- Final PHP gate passed: all 64 plugin PHP files linted successfully and all 10 CLI suites passed.
-- Final Flutter gate passed: `flutter analyze` reported no issues and all 165 Flutter tests passed.
-- WordPress release ZIP structure and main plugin entry point were verified; SHA-256 is recorded with the local release artifact.
-- Android release signing inputs are present and wired correctly. `flutter build apk --release` reached Gradle but failed because the local NDK package is malformed; no APK success or signature verification is claimed.
+- WordPress project triage classified the DMS source as a WordPress plugin.
+- PHP 8.2 lint passed for 70/70 plugin PHP files.
+- All 14/14 isolated PHP CLI suites passed, including all 15 password-management scenarios, cache/email queues, output safety, and repaired legacy callbacks.
+- Focused PHPStan level 5 passed with no errors on the 11 critical hardening modules. The full-plugin legacy scan reported 168 findings and remains explicit debt.
+- Full WPCS measurement reported 54,616 errors and 2,687 warnings across legacy source; PHPCBF normalized the selected hardening modules and all gates were rerun afterward.
+- A fresh disposable WordPress/WooCommerce/MariaDB install activated the plugin and passed schema, V1 callback dispatch, and V2 smoke assertions (`WORDPRESS_INTEGRATION_PASS=True`).
+- The baseline/current benchmark used 240 products, 12 categories, 8 brands, 3 warm-ups, and 30 measured requests per route. The hardened run returned 150/150 valid JSON responses; full values and caveats are in `docs/performance/BEFORE_AFTER.md`.
+- Final Flutter gate passed before the subsequent WordPress-only verification work: `flutter analyze` reported no issues and all 165 Flutter tests passed.
+- No project dependency versions were changed by the hardening commits.
+- The WordPress release ZIP structure and main plugin entry were verified and the current SHA-256 is recorded above.
+- Android signing inputs are present and wired correctly. `flutter build apk --release` reached Gradle but failed before signing because the required NDK package is malformed; no APK success or signature verification is claimed.
+- Live FCM delivery, real mail transport, production-scale HPOS/legacy parity, and production infrastructure tuning still require safe staging/test credentials and are not claimed.
 
 ## Last repository baseline
 
 - Local branch base: `7866d85578a6d7ca02409ff38f274733706f092a`
 - Base branch: `origin/agent/apple-review-compliance`
-- Latest hardening commit before release documentation: `d91c49e` (`chore(ci): add integration and performance gates`).
+- Latest hardening implementation commit before final documentation: `04fb755` (`test(performance): benchmark disposable WordPress APIs`).
 - No remote push has been performed.
