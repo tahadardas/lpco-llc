@@ -4,7 +4,7 @@ Last updated: 2026-12-06
 
 ## Active phase
 
-Phase 6 — asynchronous background jobs (implemented locally; Action Scheduler staging verification pending).
+Phase 7/8 — Flutter network engineering and local-first catalogue synchronization (implemented locally; device/staging verification pending).
 
 Current work order:
 
@@ -18,6 +18,7 @@ Phase 1 was committed locally as `4ba1ebb`.
 Phase 2 was committed locally as `fdedfe4`.
 Phase 3/4 was committed locally as `eba6b7f`.
 Phase 5 was committed locally as `60d6ea3`.
+Phase 6 was committed locally as `0d7737c`.
 
 ## Confirmed findings
 
@@ -88,6 +89,17 @@ Phase 5 was committed locally as `60d6ea3`.
 - Added job state (`queued`, `running`, `retrying`, `completed`, `cancelled`), sent/failed counters, attempts, and an authenticated admin status/retry endpoint.
 - Preserved inbox availability when FCM is not configured and preserved the existing notification send response fields while adding queue status.
 
+## Phase 7/8 implementation
+
+- Changed reachability probing from the WordPress root to the lightweight V2 health route, with a V1 rollout fallback, in-flight de-duplication, adaptive retry intervals, and foreground lifecycle control.
+- Removed catalogue timestamp cache busting and ordinary `noCache` policies; explicit refreshes use refresh-with-cache-fallback while normal reads honor the scoped HTTP cache.
+- Removed full-gallery payloads from product/search/snapshot lists while keeping gallery requests on product-detail and barcode flows.
+- Added cursor-based V2 catalogue synchronization per local user scope; upserts and deletes are applied without clearing the existing catalogue, and incomplete V2 list DTOs are merged with cached detail fields.
+- Fixed same-batch Hive category/brand index loss, stale relationship cleanup, product/search deletion, and serialized concurrent product writes.
+- Replaced the duplicated home banner refresh with one V2 home-bootstrap request that warms local categories, brands, banners, layout, and lightweight products, with V1 fallback during plugin rollout.
+- Made home-banner and layout reads fall back to local data when the API is unavailable.
+- Added focused regression coverage for batch indexes, concurrent writes, relationship moves, deletes/search cleanup, incremental sync, revision cursors, and one-request home bootstrap.
+
 ## Local tool constraints
 
 - Flutter 3.44.9 and Dart 3.12.2 are available.
@@ -115,6 +127,8 @@ Phase 5 was committed locally as `60d6ea3`.
 - `docs/api/openapi-dms-v2.yaml` — V2 contract.
 - `includes/modules/notifications/class-dms-notification-job-service.php` — durable batched push queue and recovery controls.
 - `tests/test-notification-jobs-cli.php` — synchronous-send and job-control regression guard.
+- Flutter reachability, refresh-coordinator, product-repository, Hive catalogue/search files — health probing, scoped incremental synchronization, local-first caching, and home bootstrap.
+- `test/features/products/data/repositories/product_repository_brand_order_test.dart` — local-index, catalogue-change, and home-bootstrap regression coverage.
 - Apple-review branch files were reconciled into the working tree while preserving local service-centre changes; unrelated files remain unstaged.
 
 ## Verification log
@@ -135,10 +149,12 @@ Phase 5 was committed locally as `60d6ea3`.
 - Catalogue read-model CLI regression suite passed. Live `dbDelta`, Action Scheduler, query-plan (`EXPLAIN`), and Before/After SQL/latency measurements remain pending a disposable WordPress/WooCommerce database.
 - V1 compatibility/V2/OpenAPI contract regression suite passed; live HTTP integration, ETag, and rate-limit tests remain pending a WordPress REST staging runtime.
 - Asynchronous notification source regression suite passed; live FCM/Action Scheduler delivery and retry behavior remain pending a safe staging site.
+- Focused Phase 7/8 Dart analysis passed with no issues; product repository/local store regression suite passed all 15 tests.
+- Live health/bootstrap/change-stream verification remains pending deployment of the new plugin to a disposable WordPress staging site; V1 fallbacks remain active until then.
 
 ## Last repository baseline
 
 - Local branch base: `7866d85578a6d7ca02409ff38f274733706f092a`
 - Base branch: `origin/agent/apple-review-compliance`
-- Latest hardening commit: `60d6ea3` (`feat(api): introduce lightweight versioned catalog contracts`).
+- Latest hardening commit: `0d7737c` (`feat(notifications): queue durable batched push delivery`).
 - No remote push has been performed.

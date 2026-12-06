@@ -35,18 +35,17 @@ class AppRefreshCoordinator {
       }
     }
 
-    try {
-      await Future.wait([
-        _repository.getCategories(guest: guest, forceRefresh: forceRemote),
-        _repository.getBrands(guest: guest, forceRefresh: forceRemote),
-      ]);
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint(
-          '[REFRESH_COORDINATOR] Categories/brands refresh failed: $e',
-        );
-      }
-    }
+    final categoriesRefresh = _captureRefreshError(
+      'categories',
+      _repository.getCategories(guest: guest, forceRefresh: forceRemote),
+    );
+    final brandsRefresh = _captureRefreshError(
+      'brands',
+      _repository.getBrands(guest: guest, forceRefresh: forceRemote),
+    );
+    final categoriesError = await categoriesRefresh;
+    final brandsError = await brandsRefresh;
+    errorMessage ??= categoriesError ?? brandsError;
 
     sw.stop();
     final durationMs = forceRemote ? sw.elapsedMilliseconds : null;
@@ -74,14 +73,16 @@ class AppRefreshCoordinator {
     String? errorMessage;
 
     try {
-      await _repository.getHomeBannersData(
+      final bootstrapped = await _repository.refreshHomeBootstrap(
         guest: guest,
         forceRefresh: forceRemote,
       );
-      await _repository.getHomeBannersData(
-        guest: guest,
-        forceRefresh: forceRemote,
-      );
+      if (!bootstrapped) {
+        await _repository.getHomeBannersData(
+          guest: guest,
+          forceRefresh: forceRemote,
+        );
+      }
     } catch (e) {
       errorMessage = 'فشل تحديث الإعلانات: $e';
       if (kDebugMode) {
@@ -130,18 +131,27 @@ class AppRefreshCoordinator {
       }
     }
 
-    try {
-      await Future.wait([
+    final bootstrapped = await _repository.refreshHomeBootstrap(
+      guest: guest,
+      forceRefresh: forceRemote,
+    );
+    if (!bootstrapped) {
+      final categoriesRefresh = _captureRefreshError(
+        'categories',
         _repository.getCategories(guest: guest, forceRefresh: forceRemote),
+      );
+      final brandsRefresh = _captureRefreshError(
+        'brands',
         _repository.getBrands(guest: guest, forceRefresh: forceRemote),
+      );
+      final bannersRefresh = _captureRefreshError(
+        'banners',
         _repository.getHomeBannersData(guest: guest, forceRefresh: forceRemote),
-        _repository.getHomeBannersData(guest: guest, forceRefresh: forceRemote),
-      ]);
-    } catch (e) {
-      errorMessage = 'فشل تحديث البيانات: $e';
-      if (kDebugMode) {
-        debugPrint('[REFRESH_COORDINATOR] Full scope refresh failed: $e');
-      }
+      );
+      final categoriesError = await categoriesRefresh;
+      final brandsError = await brandsRefresh;
+      final bannersError = await bannersRefresh;
+      errorMessage ??= categoriesError ?? brandsError ?? bannersError;
     }
 
     sw.stop();
@@ -181,6 +191,21 @@ class AppRefreshCoordinator {
         );
       }
       return false;
+    }
+  }
+
+  Future<String?> _captureRefreshError(
+    String section,
+    Future<Object?> operation,
+  ) async {
+    try {
+      await operation;
+      return null;
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[REFRESH_COORDINATOR] $section refresh failed: $error');
+      }
+      return 'فشل تحديث $section: $error';
     }
   }
 }

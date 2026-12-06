@@ -173,6 +173,152 @@ class _CategoriesAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+class _CatalogChangesAdapter implements HttpClientAdapter {
+  int changesRequests = 0;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    late final Map<String, dynamic> payload;
+    if (options.path == '/dms/v1/catalog-version') {
+      payload = <String, dynamic>{'catalog_revision': 'revision-2'};
+    } else if (options.path == '/dms/v2/catalog/changes') {
+      changesRequests++;
+      payload = <String, dynamic>{
+        'items': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'revision': 1,
+            'product_id': 10,
+            'operation': 'upsert',
+            'product': <String, dynamic>{
+              'id': 10,
+              'name': 'Updated product',
+              'slug': 'product-10',
+              'sku': 'SKU-10',
+              'thumbnail_url': 'https://example.test/10.jpg',
+              'stock_status': 'instock',
+              'in_stock': true,
+              'featured': true,
+              'brand': <String, dynamic>{
+                'id': 2,
+                'name': 'Pilot',
+                'slug': 'pilot',
+              },
+              'categories': <Map<String, dynamic>>[
+                <String, dynamic>{'id': 9, 'name': 'Pens', 'slug': 'pens'},
+              ],
+              'unit_options': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'type': 'piece',
+                  'name': 'Piece',
+                  'price': 125,
+                  'label_display_ar': 'قطعة',
+                },
+              ],
+              'currency': 'syp',
+              'sort_order': 7,
+            },
+          },
+          <String, dynamic>{
+            'revision': 2,
+            'product_id': 30,
+            'operation': 'delete',
+            'product': null,
+          },
+        ],
+        'next_cursor': 2,
+        'has_more': false,
+        'catalog_revision': 'revision-2',
+      };
+    } else {
+      return ResponseBody.fromString('{}', 404);
+    }
+    return ResponseBody.fromString(
+      jsonEncode(payload),
+      200,
+      headers: <String, List<String>>{
+        Headers.contentTypeHeader: <String>['application/json; charset=utf-8'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _HomeBootstrapAdapter implements HttpClientAdapter {
+  final List<String> paths = <String>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    paths.add(options.path);
+    final payload = <String, dynamic>{
+      'catalog_revision': 'revision-home',
+      'layout': <String, dynamic>{'sections': <dynamic>[]},
+      'layout_config': <String, dynamic>{},
+      'banners': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'id': 'banner-1',
+          'enabled': true,
+          'title': 'Welcome',
+          'image_url': 'https://example.test/banner.jpg',
+        },
+      ],
+      'categories': <Map<String, dynamic>>[
+        <String, dynamic>{'id': 9, 'name': 'Pens', 'slug': 'pens', 'count': 1},
+      ],
+      'brands': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'id': 2,
+          'name': 'Pilot',
+          'slug': 'pilot',
+          'count': 1,
+        },
+      ],
+      'featured_products': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'id': 10,
+          'name': 'Bootstrap product',
+          'slug': 'bootstrap-product',
+          'sku': 'BOOT-10',
+          'thumbnail_url': 'https://example.test/10.jpg',
+          'stock_status': 'instock',
+          'in_stock': true,
+          'featured': true,
+          'brand': <String, dynamic>{'id': 2, 'name': 'Pilot', 'slug': 'pilot'},
+          'categories': <Map<String, dynamic>>[
+            <String, dynamic>{'id': 9, 'name': 'Pens', 'slug': 'pens'},
+          ],
+          'unit_options': <Map<String, dynamic>>[
+            <String, dynamic>{'type': 'piece', 'price': 50},
+          ],
+          'currency': 'syp',
+          'sort_order': 1,
+        },
+      ],
+      'latest_products': const <dynamic>[],
+      'slider_products': const <dynamic>[],
+    };
+    return ResponseBody.fromString(
+      jsonEncode(payload),
+      200,
+      headers: <String, List<String>>{
+        Headers.contentTypeHeader: <String>['application/json; charset=utf-8'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -190,12 +336,14 @@ void main() {
     await Hive.openBox(StorageService.catalogBoxName);
     await Hive.openBox(StorageService.searchIndexBoxName);
     await Hive.openBox(StorageService.syncMetaBoxName);
+    await Hive.openBox(StorageService.settingsBoxName);
   });
 
   tearDown(() async {
     await Hive.box(StorageService.catalogBoxName).clear();
     await Hive.box(StorageService.searchIndexBoxName).clear();
     await Hive.box(StorageService.syncMetaBoxName).clear();
+    await Hive.box(StorageService.settingsBoxName).clear();
   });
 
   tearDownAll(() async {
@@ -222,7 +370,7 @@ void main() {
       expect(page.products.map((product) => product.id), <int>[30, 10, 20]);
       final query = adapter.lastRequest?.queryParameters ?? <String, dynamic>{};
       expect(query['brand_slug'], 'deli');
-      expect(query['include_gallery'], 1);
+      expect(query.containsKey('include_gallery'), isFalse);
       expect(query.containsKey('stock_order'), isFalse);
       expect(query.containsKey('orderby'), isFalse);
       expect(query.containsKey('order'), isFalse);
@@ -300,6 +448,191 @@ void main() {
     expect(store.getCategoryIdsForBrand(scope: 'guest', brandSlug: 'deli'), {
       7,
     });
+  });
+
+  test('one cache batch preserves every category and brand member', () async {
+    final store = CatalogLocalStore();
+    await store.cacheProducts(
+      scope: 'guest',
+      products: <Map<String, dynamic>>[
+        _rawProduct(10, 'First', customOrder: 1),
+        _rawProduct(20, 'Second', customOrder: 2),
+      ],
+    );
+
+    final byCategory = store.getProducts(
+      scope: 'guest',
+      categoryId: 7,
+      perPage: 20,
+    );
+    final byBrand = store.getProducts(
+      scope: 'guest',
+      brandSlug: 'deli',
+      perPage: 20,
+    );
+
+    expect(byCategory.map((product) => product['id']).toSet(), <int>{10, 20});
+    expect(byBrand.map((product) => product['id']).toSet(), <int>{10, 20});
+  });
+
+  test(
+    'concurrent product writes are serialized without lost indexes',
+    () async {
+      final store = CatalogLocalStore();
+      await Future.wait(<Future<void>>[
+        store.cacheProducts(
+          scope: 'guest',
+          products: <Map<String, dynamic>>[
+            _rawProduct(10, 'First concurrent', customOrder: 1),
+          ],
+        ),
+        store.cacheProducts(
+          scope: 'guest',
+          products: <Map<String, dynamic>>[
+            _rawProduct(20, 'Second concurrent', customOrder: 2),
+          ],
+        ),
+      ]);
+
+      expect(
+        store
+            .getProducts(scope: 'guest', categoryId: 7, perPage: 20)
+            .map((product) => product['id'])
+            .toSet(),
+        <int>{10, 20},
+      );
+    },
+  );
+
+  test('product upsert removes stale category and brand memberships', () async {
+    final store = CatalogLocalStore();
+    await store.cacheProducts(
+      scope: 'guest',
+      products: <Map<String, dynamic>>[
+        _rawProduct(10, 'Moved', customOrder: 1),
+      ],
+    );
+    await store.cacheProducts(
+      scope: 'guest',
+      products: <Map<String, dynamic>>[
+        _rawProduct(
+          10,
+          'Moved',
+          customOrder: 1,
+          brandSlug: 'pilot',
+          categoryId: 9,
+        ),
+      ],
+    );
+
+    expect(
+      store.getProducts(scope: 'guest', categoryId: 7, perPage: 20),
+      isEmpty,
+    );
+    expect(
+      store.getProducts(scope: 'guest', brandSlug: 'deli', perPage: 20),
+      isEmpty,
+    );
+    expect(
+      store
+          .getProducts(scope: 'guest', categoryId: 9, perPage: 20)
+          .single['id'],
+      10,
+    );
+    expect(
+      store
+          .getProducts(scope: 'guest', brandSlug: 'pilot', perPage: 20)
+          .single['id'],
+      10,
+    );
+  });
+
+  test('incremental delete removes product and its search document', () async {
+    final store = CatalogLocalStore();
+    await store.cacheProducts(
+      scope: 'guest',
+      products: <Map<String, dynamic>>[
+        _rawProduct(10, 'Unique searchable product', customOrder: 1),
+        _rawProduct(20, 'Kept product', customOrder: 2),
+      ],
+    );
+
+    await store.applyCatalogChanges(
+      scope: 'guest',
+      upserts: const <Map<String, dynamic>>[],
+      deletedIds: const <int>[10],
+    );
+
+    expect(store.getProductById(scope: 'guest', productId: 10), isNull);
+    expect(
+      store.getProducts(
+        scope: 'guest',
+        search: 'Unique searchable',
+        perPage: 20,
+      ),
+      isEmpty,
+    );
+    expect(store.getProductById(scope: 'guest', productId: 20), isNotNull);
+  });
+
+  test(
+    'catalog revision applies V2 changes without clearing local scope',
+    () async {
+      final store = CatalogLocalStore();
+      await store.cacheProducts(
+        scope: 'guest',
+        products: <Map<String, dynamic>>[
+          _rawProduct(10, 'Old product', customOrder: 1),
+          _rawProduct(20, 'Unchanged product', customOrder: 2),
+          _rawProduct(30, 'Deleted product', customOrder: 3),
+        ],
+      );
+      final adapter = _CatalogChangesAdapter();
+      final dio = Dio(BaseOptions(baseUrl: 'https://example.test/wp-json'));
+      dio.httpClientAdapter = adapter;
+      final repository = ProductRepository(dioClient: _FakeDioClient(dio));
+
+      expect(await repository.syncCatalogRevision(guest: true), isTrue);
+
+      expect(
+        store.getProductById(scope: 'guest', productId: 10)?['name'],
+        'Updated product',
+      );
+      expect(
+        store.getProductById(scope: 'guest', productId: 10)?['price'],
+        125,
+      );
+      expect(store.getProductById(scope: 'guest', productId: 20), isNotNull);
+      expect(store.getProductById(scope: 'guest', productId: 30), isNull);
+      expect(adapter.changesRequests, 1);
+
+      expect(await repository.syncCatalogRevision(guest: true), isFalse);
+      expect(adapter.changesRequests, 1);
+    },
+  );
+
+  test('home bootstrap warms all local home sections in one request', () async {
+    final adapter = _HomeBootstrapAdapter();
+    final dio = Dio(BaseOptions(baseUrl: 'https://example.test/wp-json'));
+    dio.httpClientAdapter = adapter;
+    final repository = ProductRepository(dioClient: _FakeDioClient(dio));
+
+    expect(await repository.refreshHomeBootstrap(guest: true), isTrue);
+
+    expect(adapter.paths, <String>['/dms/v2/home-bootstrap']);
+    expect(CatalogLocalStore().getCategories(scope: 'guest').single['id'], 9);
+    expect(
+      CatalogLocalStore().getBrands(scope: 'guest').single['slug'],
+      'pilot',
+    );
+    expect(
+      CatalogLocalStore().getProductById(
+        scope: 'guest',
+        productId: 10,
+      )?['price'],
+      50,
+    );
+    expect((await repository.getCachedHomeBannersData()).single.id, 'banner-1');
   });
 
   test('authenticated brand fetch uses auth brands endpoint first', () async {
@@ -469,6 +802,8 @@ Map<String, dynamic> _rawProduct(
   String name, {
   required int customOrder,
   String stockStatus = 'instock',
+  String brandSlug = 'deli',
+  int categoryId = 7,
 }) {
   return <String, dynamic>{
     'id': id,
@@ -487,21 +822,21 @@ Map<String, dynamic> _rawProduct(
     'stock_quantity': stockStatus == 'instock' ? 10 : 0,
     'brand': <String, dynamic>{
       'id': 1,
-      'name': 'Deli',
-      'slug': 'deli',
+      'name': brandSlug,
+      'slug': brandSlug,
       'image_url': '',
     },
     'brands': <Map<String, dynamic>>[
       <String, dynamic>{
         'id': 1,
-        'name': 'Deli',
-        'slug': 'deli',
+        'name': brandSlug,
+        'slug': brandSlug,
         'image_url': '',
       },
     ],
     'categories': <Map<String, dynamic>>[
       <String, dynamic>{
-        'id': 7,
+        'id': categoryId,
         'name': 'Arabic stationery',
         'slug': 'stationery',
       },

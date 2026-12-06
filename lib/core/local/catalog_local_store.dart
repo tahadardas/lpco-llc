@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:lpco_llc/core/local/local_search_index.dart';
 import 'package:lpco_llc/core/storage/storage_service.dart';
@@ -10,6 +12,7 @@ class CatalogLocalStore {
   final StorageService _storage = StorageService();
   final LocalSearchIndex _searchIndex = LocalSearchIndex();
   bool _isMigrating = false;
+  Future<void> _productWriteTail = Future<void>.value();
 
   // Keys
   String _productKey(String scope, int id) => 'p::$scope::$id';
@@ -37,6 +40,22 @@ class CatalogLocalStore {
     required List<Map<String, dynamic>> products,
     String? orderedBrandSlug,
     bool replaceOrderedBrandIndex = false,
+  }) {
+    return _serializeProductWrite(
+      () => _cacheProductsUnlocked(
+        scope: scope,
+        products: products,
+        orderedBrandSlug: orderedBrandSlug,
+        replaceOrderedBrandIndex: replaceOrderedBrandIndex,
+      ),
+    );
+  }
+
+  Future<void> _cacheProductsUnlocked({
+    required String scope,
+    required List<Map<String, dynamic>> products,
+    String? orderedBrandSlug,
+    bool replaceOrderedBrandIndex = false,
   }) async {
     final normalizedOrderedBrand = _normalizeBrand(orderedBrandSlug ?? '');
     if (products.isEmpty) {
@@ -52,6 +71,8 @@ class CatalogLocalStore {
     final allIds = _getSet<int>(_productIdsKey(scope));
     final featIds = _getSet<int>(_featuredIdsKey(scope));
     final orderedBrandIds = <int>[];
+    final categorySets = <int, Set<int>>{};
+    final brandLists = <String, List<int>>{};
 
     final batch = <String, dynamic>{};
     final List<Map<String, dynamic>> productsToIndex = [];
@@ -59,6 +80,13 @@ class CatalogLocalStore {
     for (final raw in products) {
       final id = _idFrom(raw);
       if (id == null) continue;
+
+      final previousRaw = _storage.catalogBox.get(_productKey(scope, id));
+      final previous = previousRaw is Map
+          ? Map<String, dynamic>.from(previousRaw)
+          : const <String, dynamic>{};
+      final previousCategories = _extractCategoryIds(previous).toSet();
+      final previousBrands = _extractBrandSlugs(previous);
 
       allIds.add(id);
       if (_isFeatured(raw)) {
@@ -68,30 +96,43 @@ class CatalogLocalStore {
       }
 
       // Update Category Indexes
-      final cats = _extractCategoryIds(raw);
-      for (final catId in cats) {
-        final catSet = _getSet<int>(_categoryProductsKey(scope, catId));
-        if (catSet.add(id)) {
-          batch[_categoryProductsKey(scope, catId)] = catSet.toList();
+      final cats = _extractCategoryIds(raw).toSet();
+      for (final catId in <int>{...previousCategories, ...cats}) {
+        final catSet = categorySets.putIfAbsent(
+          catId,
+          () => _getSet<int>(_categoryProductsKey(scope, catId)),
+        );
+        if (cats.contains(catId)) {
+          catSet.add(id);
+        } else {
+          catSet.remove(id);
         }
       }
 
       // Update brand membership index. This can be refreshed by general
       // catalog syncs without changing the server-defined brand order index.
       final brandSlugs = _extractBrandSlugs(raw);
-      for (final brandSlug in brandSlugs) {
-        final brandIds = _getList<int>(_brandProductsKey(scope, brandSlug));
-        if (!brandIds.contains(id)) {
-          brandIds.add(id);
-          batch[_brandProductsKey(scope, brandSlug)] = brandIds;
-        }
+      for (final brandSlug in <String>{...previousBrands, ...brandSlugs}) {
+        final brandIds = brandLists.putIfAbsent(
+          brandSlug,
+          () => _getList<int>(_brandProductsKey(scope, brandSlug)),
+        );
+        brandIds.remove(id);
+        if (brandSlugs.contains(brandSlug)) brandIds.add(id);
         if (brandSlug == normalizedOrderedBrand) {
-          orderedBrandIds.add(id);
+          if (brandSlugs.contains(brandSlug)) orderedBrandIds.add(id);
         }
       }
 
       batch[_productKey(scope, id)] = raw;
       productsToIndex.add(raw);
+    }
+
+    for (final entry in categorySets.entries) {
+      batch[_categoryProductsKey(scope, entry.key)] = entry.value.toList();
+    }
+    for (final entry in brandLists.entries) {
+      batch[_brandProductsKey(scope, entry.key)] = entry.value;
     }
 
     if (normalizedOrderedBrand.isNotEmpty && orderedBrandIds.isNotEmpty) {
@@ -124,6 +165,74 @@ class CatalogLocalStore {
       scope: scope,
       products: productsToIndex,
     );
+  }
+
+  Future<void> applyCatalogChanges({
+    required String scope,
+    required List<Map<String, dynamic>> upserts,
+    required List<int> deletedIds,
+  }) {
+    return _serializeProductWrite(
+      () => _applyCatalogChangesUnlocked(
+        scope: scope,
+        upserts: upserts,
+        deletedIds: deletedIds,
+      ),
+    );
+  }
+
+  Future<void> _applyCatalogChangesUnlocked({
+    required String scope,
+    required List<Map<String, dynamic>> upserts,
+    required List<int> deletedIds,
+  }) async {
+    if (deletedIds.isNotEmpty) {
+      final allIds = _getSet<int>(_productIdsKey(scope));
+      final featuredIds = _getSet<int>(_featuredIdsKey(scope));
+      final batch = <String, dynamic>{};
+      final deleteKeys = <dynamic>[];
+      for (final id in deletedIds.toSet()) {
+        final raw = _storage.catalogBox.get(_productKey(scope, id));
+        if (raw is Map) {
+          final product = Map<String, dynamic>.from(raw);
+          for (final categoryId in _extractCategoryIds(product)) {
+            final ids = _getSet<int>(_categoryProductsKey(scope, categoryId))
+              ..remove(id);
+            batch[_categoryProductsKey(scope, categoryId)] = ids.toList();
+          }
+          for (final brandSlug in _extractBrandSlugs(product)) {
+            final ids = _getList<int>(_brandProductsKey(scope, brandSlug))
+              ..remove(id);
+            final orderIds = _getList<int>(_brandOrderKey(scope, brandSlug))
+              ..remove(id);
+            batch[_brandProductsKey(scope, brandSlug)] = ids;
+            batch[_brandOrderKey(scope, brandSlug)] = orderIds;
+          }
+        }
+        allIds.remove(id);
+        featuredIds.remove(id);
+        deleteKeys.add(_productKey(scope, id));
+      }
+      batch[_productIdsKey(scope)] = allIds.toList();
+      batch[_featuredIdsKey(scope)] = featuredIds.toList();
+      if (deleteKeys.isNotEmpty) {
+        await _storage.catalogBox.deleteAll(deleteKeys);
+      }
+      if (batch.isNotEmpty) await _storage.catalogBox.putAll(batch);
+      await _searchIndex.removeProducts(scope: scope, productIds: deletedIds);
+    }
+    if (upserts.isNotEmpty) {
+      await _cacheProductsUnlocked(scope: scope, products: upserts);
+    }
+  }
+
+  Future<T> _serializeProductWrite<T>(Future<T> Function() operation) {
+    final result = _productWriteTail.then((_) => operation());
+    _productWriteTail = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
   }
 
   Future<void> cacheCategories({

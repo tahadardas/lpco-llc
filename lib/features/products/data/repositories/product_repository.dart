@@ -147,13 +147,10 @@ class ProductRepository {
     try {
       final response = await _dioClient.dio.get(
         '/dms/v1/catalog-version',
-        queryParameters: <String, dynamic>{
-          '_t': DateTime.now().millisecondsSinceEpoch,
-          if (guest) 'guest': 1,
-        },
+        queryParameters: <String, dynamic>{if (guest) 'guest': 1},
         options: _requestOptions(
           skipAuth: true,
-          cachePolicy: CachePolicy.noCache,
+          cachePolicy: CachePolicy.refreshForceCache,
         ),
       );
 
@@ -181,7 +178,13 @@ class ProductRepository {
       final previousRevision = (previous?['catalog_revision'] ?? '')
           .toString()
           .trim();
-      if (previousRevision == revision) {
+      final scope = await _scopeFor(guest: guest);
+      final changeMetaKey = 'catalog_changes::$scope';
+      final changeMeta = _storageService.readSyncMeta(changeMetaKey);
+      final incrementallySyncedRevision =
+          (changeMeta?['catalog_revision'] ?? '').toString().trim();
+      if (previousRevision == revision &&
+          incrementallySyncedRevision == revision) {
         if (kDebugMode) {
           debugPrint('[CATALOG_REVISION] unchanged: $revision');
         }
@@ -198,7 +201,11 @@ class ProductRepository {
         );
       }
 
-      await _catalogLocalStore.clearAllCatalogProducts();
+      final incrementalApplied = await _syncCatalogChanges(
+        scope: scope,
+        guest: guest,
+        expectedRevision: revision,
+      );
       await _storageService.saveSyncMeta(metaKey, <String, dynamic>{
         'catalog_revision': revision,
         'products_updated_at': (map['products_updated_at'] ?? '').toString(),
@@ -206,21 +213,158 @@ class ProductRepository {
             .toString(),
         'brands_updated_at': (map['brands_updated_at'] ?? '').toString(),
         'home_updated_at': (map['home_updated_at'] ?? '').toString(),
+        'incremental_applied': incrementalApplied,
         'synced_at': DateTime.now().toUtc().toIso8601String(),
       });
 
       if (kDebugMode) {
         debugPrint(
-          '[CATALOG_REVISION] cleared local catalog cache after revision change',
+          '[CATALOG_REVISION] local catalog retained; incrementalApplied=$incrementalApplied',
         );
       }
-      return true;
+      return previousRevision != revision || incrementalApplied;
     } catch (e) {
       if (kDebugMode) {
         debugPrint('[CATALOG_REVISION] check failed: $e');
       }
       return false;
     }
+  }
+
+  Future<bool> _syncCatalogChanges({
+    required String scope,
+    required bool guest,
+    required String expectedRevision,
+  }) async {
+    final metaKey = 'catalog_changes::$scope';
+    final previous = _storageService.readSyncMeta(metaKey);
+    var cursor = _intFrom(previous?['cursor']) ?? 0;
+    var pageCount = 0;
+
+    try {
+      while (pageCount < 200) {
+        final response = await _dioClient.dio.get(
+          '/dms/v2/catalog/changes',
+          queryParameters: <String, dynamic>{
+            'cursor': cursor,
+            'limit': 100,
+            if (guest) 'guest': 1,
+          },
+          options: _requestOptions(
+            skipAuth: guest,
+            cachePolicy: CachePolicy.noCache,
+          ),
+        );
+        final payload = response.data;
+        if (payload is! Map) return false;
+        final map = Map<String, dynamic>.from(payload);
+        final items = map['items'] is List
+            ? List<dynamic>.from(map['items'] as List)
+            : const <dynamic>[];
+        final upserts = <Map<String, dynamic>>[];
+        final deletedIds = <int>[];
+
+        for (final rawItem in items.whereType<Map>()) {
+          final item = Map<String, dynamic>.from(rawItem);
+          final productId = _intFrom(item['product_id']);
+          if (productId == null || productId <= 0) continue;
+          if ((item['operation'] ?? '').toString() == 'delete') {
+            deletedIds.add(productId);
+            continue;
+          }
+          final rawProduct = item['product'];
+          if (rawProduct is Map) {
+            upserts.add(
+              _normalizeV2Product(
+                scope: scope,
+                raw: Map<String, dynamic>.from(rawProduct),
+              ),
+            );
+          } else {
+            // An upsert without a DTO means the item is no longer visible to
+            // this user scope and must not remain in the local catalogue.
+            deletedIds.add(productId);
+          }
+        }
+
+        await _catalogLocalStore.applyCatalogChanges(
+          scope: scope,
+          upserts: upserts,
+          deletedIds: deletedIds,
+        );
+
+        final nextCursor = _intFrom(map['next_cursor']) ?? cursor;
+        final hasMore = map['has_more'] == true;
+        await _storageService.saveSyncMeta(metaKey, <String, dynamic>{
+          'cursor': nextCursor,
+          'catalog_revision': hasMore ? '' : expectedRevision,
+          'synced_at': DateTime.now().toUtc().toIso8601String(),
+        });
+        pageCount++;
+        if (!hasMore) return true;
+        if (nextCursor <= cursor) return false;
+        cursor = nextCursor;
+      }
+    } on DioException catch (error) {
+      if (kDebugMode) {
+        debugPrint(
+          '[CATALOG_CHANGES] unavailable status=${error.response?.statusCode}: $error',
+        );
+      }
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CATALOG_CHANGES] failed: $error');
+      }
+    }
+    return false;
+  }
+
+  Map<String, dynamic> _normalizeV2Product({
+    required String scope,
+    required Map<String, dynamic> raw,
+  }) {
+    final id = _intFrom(raw['id']);
+    final existing = id == null
+        ? null
+        : _catalogLocalStore.getProductById(scope: scope, productId: id);
+    final units = raw['unit_options'] is List
+        ? List<dynamic>.from(raw['unit_options'] as List)
+        : const <dynamic>[];
+    final unitMaps = units
+        .whereType<Map>()
+        .map((unit) => Map<String, dynamic>.from(unit))
+        .toList(growable: false);
+    Map<String, dynamic>? piece;
+    Map<String, dynamic>? package;
+    for (final unit in unitMaps) {
+      if ((unit['type'] ?? '').toString() == 'package') {
+        package ??= unit;
+      } else {
+        piece ??= unit;
+      }
+    }
+    final primary = piece ?? (unitMaps.isEmpty ? null : unitMaps.first);
+    final price = primary?['price'] ?? 0;
+    final thumbnail = (raw['thumbnail_url'] ?? '').toString();
+
+    return <String, dynamic>{
+      ...?existing,
+      ...raw,
+      'image_url': thumbnail.isNotEmpty
+          ? thumbnail
+          : (existing?['image_url'] ?? ''),
+      'custom_order': raw['sort_order'] ?? existing?['custom_order'] ?? 999999,
+      'is_featured': raw['featured'] == true,
+      'price': price,
+      'regular_price': price,
+      'sale_price': '',
+      'price_per_piece': piece?['price'] ?? price,
+      'price_per_pack': package?['price'] ?? 0,
+      'pack_size': package?['pieces_count'] ?? 0,
+      'unit_display_default_ar': primary?['label_display_ar'] ?? '',
+      'unit_display_default_en': primary?['label_display_en'] ?? '',
+      'unit_options': unitMaps,
+    };
   }
 
   Future<List<ProductModel>> getProducts({
@@ -310,11 +454,9 @@ class ProductRepository {
         'page': page,
         'per_page': perPage,
         'envelope': 1,
-        'include_gallery': 1,
       };
       if (forceRefresh) {
         query['force_refresh'] = 1;
-        query['_t'] = DateTime.now().millisecondsSinceEpoch;
       }
       if (_pricingRev.isNotEmpty) {
         query['pricing_rev'] = _pricingRev;
@@ -358,7 +500,9 @@ class ProductRepository {
         queryParameters: query,
         options: _requestOptions(
           skipAuth: guest,
-          cachePolicy: CachePolicy.noCache,
+          cachePolicy: forceRefresh
+              ? CachePolicy.refreshForceCache
+              : CachePolicy.request,
         ),
       );
 
@@ -497,12 +641,10 @@ class ProductRepository {
         ...query.toQueryParameters(),
         ...await _userScopeQuery(guest: guest),
         'envelope': 1,
-        'include_gallery': 1,
         if (guest) 'guest': 1,
       };
       if (forceRefresh) {
         params['force_refresh'] = 1;
-        params['_t'] = DateTime.now().millisecondsSinceEpoch;
       }
       if (_pricingRev.isNotEmpty) {
         params['pricing_rev'] = _pricingRev;
@@ -525,7 +667,9 @@ class ProductRepository {
         queryParameters: params,
         options: _requestOptions(
           skipAuth: guest,
-          cachePolicy: CachePolicy.noCache,
+          cachePolicy: forceRefresh
+              ? CachePolicy.refreshForceCache
+              : CachePolicy.request,
         ),
       );
 
@@ -632,11 +776,12 @@ class ProductRepository {
         ...await _userScopeQuery(guest: guest),
         if (guest) 'guest': 1,
         if (forceRefresh) 'force_refresh': 1,
-        if (forceRefresh) '_t': DateTime.now().millisecondsSinceEpoch,
       },
       options: _requestOptions(
         skipAuth: guest,
-        cachePolicy: CachePolicy.noCache,
+        cachePolicy: forceRefresh
+            ? CachePolicy.refreshForceCache
+            : CachePolicy.request,
       ),
     );
 
@@ -732,7 +877,7 @@ class ProductRepository {
         queryParameters: query,
         options: _requestOptions(
           skipAuth: guest,
-          cachePolicy: CachePolicy.noCache,
+          cachePolicy: CachePolicy.request,
         ),
       );
 
@@ -777,7 +922,6 @@ class ProductRepository {
         'barcode': barcode,
         'exact_barcode': 1,
         'force_refresh': 1,
-        '_t': DateTime.now().millisecondsSinceEpoch,
         'envelope': 1,
         'include_gallery': 1,
         'per_page': 5,
@@ -940,7 +1084,6 @@ class ProductRepository {
       if (guest) 'guest': 1,
       if (includeGallery) 'include_gallery': 1,
       if (forceRefresh) 'force_refresh': 1,
-      if (forceRefresh) '_t': DateTime.now().millisecondsSinceEpoch,
     };
     if (_pricingRev.isNotEmpty) {
       query['pricing_rev'] = _pricingRev;
@@ -955,7 +1098,9 @@ class ProductRepository {
       queryParameters: query,
       options: _requestOptions(
         skipAuth: guest,
-        cachePolicy: CachePolicy.noCache,
+        cachePolicy: forceRefresh
+            ? CachePolicy.refreshForceCache
+            : CachePolicy.request,
       ),
     );
 
@@ -1008,12 +1153,13 @@ class ProductRepository {
           'per_page': AppConfig.categoriesPerPage,
           ...await _userScopeQuery(guest: guest),
           if (guest) 'guest': 1,
-          if (forceRefresh) '_t': DateTime.now().millisecondsSinceEpoch,
           if (forceRefresh) 'force_refresh': 1,
         },
         options: _requestOptions(
           skipAuth: skipAuth,
-          cachePolicy: CachePolicy.noCache,
+          cachePolicy: forceRefresh
+              ? CachePolicy.refreshForceCache
+              : CachePolicy.request,
         ),
       );
       final payload = response.data;
@@ -1142,12 +1288,13 @@ class ProductRepository {
             'page': page,
             ...await _userScopeQuery(guest: guest),
             if (guest) 'guest': 1,
-            if (forceRefresh) '_t': DateTime.now().millisecondsSinceEpoch,
             if (forceRefresh) 'force_refresh': 1,
           },
           options: _requestOptions(
             skipAuth: skipAuth,
-            cachePolicy: CachePolicy.noCache,
+            cachePolicy: forceRefresh
+                ? CachePolicy.refreshForceCache
+                : CachePolicy.request,
           ),
         );
         final payload = response.data;
@@ -1279,6 +1426,111 @@ class ProductRepository {
     );
   }
 
+  Future<bool> refreshHomeBootstrap({
+    bool guest = true,
+    bool forceRefresh = false,
+  }) async {
+    final scope = await _scopeFor(guest: guest);
+    try {
+      final response = await _dioClient.dio.get(
+        '/dms/v2/home-bootstrap',
+        queryParameters: <String, dynamic>{
+          'include': 'categories,brands,featured,latest,slider',
+          'category_limit': 30,
+          'brand_limit': 30,
+          'product_limit': 20,
+          if (guest) 'guest': 1,
+        },
+        options: _requestOptions(
+          skipAuth: guest,
+          cachePolicy: forceRefresh
+              ? CachePolicy.refreshForceCache
+              : CachePolicy.request,
+        ),
+      );
+      if (response.data is! Map) return false;
+      final payload = Map<String, dynamic>.from(response.data as Map);
+
+      final categories = _mapList(payload['categories']);
+      final brands = _mapList(payload['brands']);
+      if (categories.isNotEmpty) {
+        await _catalogLocalStore.cacheCategories(
+          scope: scope,
+          categories: categories,
+        );
+      }
+      if (brands.isNotEmpty) {
+        await _catalogLocalStore.cacheBrands(scope: scope, brands: brands);
+      }
+
+      final productById = <int, Map<String, dynamic>>{};
+      for (final key in const <String>[
+        'slider_products',
+        'featured_products',
+        'latest_products',
+      ]) {
+        for (final product in _mapList(payload[key])) {
+          final normalized = _normalizeV2Product(scope: scope, raw: product);
+          final id = _intFrom(normalized['id']);
+          if (id != null && id > 0) productById[id] = normalized;
+        }
+      }
+      if (productById.isNotEmpty) {
+        await _catalogLocalStore.cacheProducts(
+          scope: scope,
+          products: productById.values.toList(growable: false),
+        );
+      }
+
+      final banners = _mapList(payload['banners'])
+          .map((raw) => _parseSlideData(raw))
+          .where((banner) => banner.enabled)
+          .take(30)
+          .toList(growable: false);
+      final bannerKey = 'home_banners_list_${guest ? 'guest' : 'user'}';
+      if (banners.isEmpty) {
+        await _storageService.settingsBox.delete(bannerKey);
+      } else {
+        await _storageService.settingsBox.put(
+          bannerKey,
+          jsonEncode(banners.map((banner) => banner.toJson()).toList()),
+        );
+      }
+
+      final layout = payload['layout'] is Map
+          ? Map<String, dynamic>.from(payload['layout'] as Map)
+          : <String, dynamic>{};
+      layout['layout_config'] = payload['layout_config'] is Map
+          ? Map<String, dynamic>.from(payload['layout_config'] as Map)
+          : <String, dynamic>{};
+      await _storageService.settingsBox.put(
+        'home_bootstrap_layout_${guest ? 'guest' : 'user'}',
+        jsonEncode(layout),
+      );
+      return true;
+    } on DioException catch (error) {
+      if (kDebugMode) {
+        debugPrint(
+          '[HOME_BOOTSTRAP] V2 unavailable status=${error.response?.statusCode}',
+        );
+      }
+      return false;
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[HOME_BOOTSTRAP] failed: $error');
+      }
+      return false;
+    }
+  }
+
+  List<Map<String, dynamic>> _mapList(dynamic value) {
+    if (value is! List) return <Map<String, dynamic>>[];
+    return value
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList(growable: false);
+  }
+
   Future<List<HomeBannerSlideData>> getCachedHomeBannersData({
     bool guest = true,
   }) async {
@@ -1321,11 +1573,12 @@ class ProductRepository {
         queryParameters: <String, dynamic>{
           if (guest) 'guest': 1,
           if (forceRefresh) 'force_refresh': 1,
-          if (forceRefresh) '_t': DateTime.now().millisecondsSinceEpoch,
         },
         options: _requestOptions(
           skipAuth: guest,
-          cachePolicy: CachePolicy.noCache,
+          cachePolicy: forceRefresh
+              ? CachePolicy.refreshForceCache
+              : CachePolicy.request,
         ),
       );
       primaryEndpointSucceeded = true;
@@ -1361,6 +1614,10 @@ class ProductRepository {
 
     final enabledBanners = banners.where((b) => b.enabled).take(30).toList();
 
+    if (!primaryEndpointSucceeded) {
+      return getCachedHomeBannersData(guest: guest);
+    }
+
     final key = 'home_banners_list_${guest ? 'guest' : 'user'}';
     if (enabledBanners.isNotEmpty) {
       final listJson = enabledBanners.map((b) => b.toJson()).toList();
@@ -1376,17 +1633,31 @@ class ProductRepository {
     bool guest = true,
     bool forceRefresh = false,
   }) async {
+    final reachability = _reachabilityService.current;
+    if (reachability.status == ReachabilityStatus.offline) {
+      final cached = _storageService.settingsBox.get(
+        'home_bootstrap_layout_${guest ? 'guest' : 'user'}',
+      );
+      if (cached is String && cached.isNotEmpty) {
+        try {
+          return HomeLayoutConfig.fromJson(
+            Map<String, dynamic>.from(jsonDecode(cached) as Map),
+          );
+        } catch (_) {}
+      }
+    }
     try {
       final response = await _dioClient.dio.get(
         '/dms/v1/app/home-layout',
         queryParameters: <String, dynamic>{
           if (guest) 'guest': 1,
           if (forceRefresh) 'force_refresh': 1,
-          if (forceRefresh) '_t': DateTime.now().millisecondsSinceEpoch,
         },
         options: _requestOptions(
           skipAuth: guest,
-          cachePolicy: CachePolicy.noCache,
+          cachePolicy: forceRefresh
+              ? CachePolicy.refreshForceCache
+              : CachePolicy.request,
         ),
       );
       if (response.data is! Map) {
@@ -1444,7 +1715,6 @@ class ProductRepository {
         'orderby': 'date',
         'order': 'desc',
         'envelope': 1,
-        'include_gallery': 1,
         ...await _userScopeQuery(guest: guest),
         if (guest) 'guest': 1,
       };
@@ -1457,7 +1727,7 @@ class ProductRepository {
         queryParameters: params,
         options: _requestOptions(
           skipAuth: guest,
-          cachePolicy: CachePolicy.noCache,
+          cachePolicy: CachePolicy.request,
         ),
       );
 
