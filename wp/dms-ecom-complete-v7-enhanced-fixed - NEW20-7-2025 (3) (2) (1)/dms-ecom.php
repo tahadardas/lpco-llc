@@ -30,6 +30,7 @@ require_once DMS_ECOM_PATH . 'includes/modules/orders/class-dms-order-idempotenc
 require_once DMS_ECOM_PATH . 'includes/modules/orders/class-dms-order-service.php';
 require_once DMS_ECOM_PATH . 'includes/core/database/class-dms-database-migrator.php';
 require_once DMS_ECOM_PATH . 'includes/modules/catalog/class-dms-catalog-read-model.php';
+require_once DMS_ECOM_PATH . 'includes/modules/catalog/class-dms-product-dto-factory.php';
 
 DMS_Database_Migrator::register(__FILE__);
 DMS_Catalog_Read_Model::register_hooks();

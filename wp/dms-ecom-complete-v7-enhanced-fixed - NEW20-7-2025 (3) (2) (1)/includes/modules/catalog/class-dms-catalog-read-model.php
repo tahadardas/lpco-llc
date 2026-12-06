@@ -398,6 +398,40 @@ final class DMS_Catalog_Read_Model {
         return array_map('absint', (array) $wpdb->get_col($sql));
     }
 
+    /**
+     * Cursor-based incremental change stream.
+     */
+    public static function changes_since($cursor = 0, $limit = 100) {
+        global $wpdb;
+        if (!self::is_ready()) {
+            return null;
+        }
+        $cursor = max(0, (int) $cursor);
+        $limit = max(1, min(200, absint($limit)));
+        $tables = self::tables();
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT revision, product_id, operation, changed_gmt
+             FROM {$tables['changes']}
+             WHERE revision > %d
+             ORDER BY revision ASC
+             LIMIT %d",
+            $cursor,
+            $limit
+        ), ARRAY_A);
+        $next_cursor = $cursor;
+        foreach ((array) $rows as &$row) {
+            $row['revision'] = (int) $row['revision'];
+            $row['product_id'] = (int) $row['product_id'];
+            $next_cursor = max($next_cursor, $row['revision']);
+        }
+        unset($row);
+        return array(
+            'items' => array_values((array) $rows),
+            'next_cursor' => $next_cursor,
+            'has_more' => count((array) $rows) === $limit,
+        );
+    }
+
     public static function schedule_rebuild($cursor = 0) {
         $cursor = absint($cursor);
         if (function_exists('as_has_scheduled_action') && as_has_scheduled_action(self::REBUILD_HOOK, null, 'dms-ecom')) {

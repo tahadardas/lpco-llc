@@ -52,6 +52,8 @@ final class DMS_Plugin_Bootstrap {
             'includes/app-layout-control.php',
             'includes/app-home-banner.php',
             'includes/app-popup-ad.php',
+            'includes/api/middleware/class-dms-api-middleware.php',
+            'includes/api/v2/class-dms-v2-controller.php',
             'includes/api-endpoints.php',
             'includes/api/catalog-routes.php',
             'includes/api/orders-routes.php',

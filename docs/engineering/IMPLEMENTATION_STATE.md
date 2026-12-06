@@ -4,7 +4,7 @@ Last updated: 2026-12-06
 
 ## Active phase
 
-Phase 3/4 — database, catalogue read model, and cache engineering (implemented locally; database staging verification pending).
+Phase 5 — V2 API contracts and reliability (implemented locally; live integration verification pending).
 
 Current work order:
 
@@ -16,6 +16,7 @@ Current work order:
 
 Phase 1 was committed locally as `4ba1ebb`.
 Phase 2 was committed locally as `fdedfe4`.
+Phase 3/4 was committed locally as `eba6b7f`.
 
 ## Confirmed findings
 
@@ -68,6 +69,16 @@ Phase 2 was committed locally as `fdedfe4`.
 - Added atomic option increments for catalogue/cache revisions and request-level invalidation coalescing; versioned keys replace transient-table deletion on ordinary updates.
 - Added a CLI regression suite for schema/index declarations, Arabic normalization, bounded home queries, and pagination guards.
 
+## Phase 5 implementation
+
+- Preserved all `/wp-json/dms/v1/` routes and added isolated `/dms/v2` contracts.
+- Added a lightweight health route that does not fetch catalogue or customer records.
+- Added a bounded home-bootstrap route with optional sections, catalogue/config revisions, banners, category/brand summaries, and lightweight slider/featured/latest products.
+- Added cursor-based incremental catalogue changes and on-demand product details.
+- Added distinct lightweight list/detail DTOs; list payloads exclude long descriptions, full galleries, and variation bodies while retaining pricing units, currency, stock, brand, and categories.
+- Added revision/scope-based ETags, 304 handling before expensive home assembly, request/correlation IDs, response size metrics, optional Server-Timing, and bounded per-client V2 rate limits.
+- Added `docs/api/openapi-dms-v2.yaml` plus a V1/V2 route compatibility regression guard.
+
 ## Local tool constraints
 
 - Flutter 3.44.9 and Dart 3.12.2 are available.
@@ -89,6 +100,10 @@ Phase 2 was committed locally as `fdedfe4`.
 - `includes/core/database/class-dms-database-migrator.php` — versioned read-model migrations.
 - `includes/modules/catalog/class-dms-catalog-read-model.php` — incremental index, search, counts, changes, and rebuild jobs.
 - `tests/test-catalog-read-model-cli.php` — catalogue database/query regression guards.
+- `includes/modules/catalog/class-dms-product-dto-factory.php` — lightweight V2 product DTOs.
+- `includes/api/middleware/class-dms-api-middleware.php` — request IDs, timing, payload metrics, and V2 rate limits.
+- `includes/api/v2/class-dms-v2-controller.php` — health, home bootstrap, changes, and product detail endpoints.
+- `docs/api/openapi-dms-v2.yaml` — V2 contract.
 - Apple-review branch files were reconciled into the working tree while preserving local service-centre changes; unrelated files remain unstaged.
 
 ## Verification log
@@ -107,10 +122,11 @@ Phase 2 was committed locally as `fdedfe4`.
 - Phase 2 PHP syntax checks and the bootstrap/helper ownership regression test passed.
 - PHPStan discovery found no Composer project, PHPStan configuration, or executable. No analysis dependency was added because dependency upgrades/additions are outside the current authorization.
 - Catalogue read-model CLI regression suite passed. Live `dbDelta`, Action Scheduler, query-plan (`EXPLAIN`), and Before/After SQL/latency measurements remain pending a disposable WordPress/WooCommerce database.
+- V1 compatibility/V2/OpenAPI contract regression suite passed; live HTTP integration, ETag, and rate-limit tests remain pending a WordPress REST staging runtime.
 
 ## Last repository baseline
 
 - Local branch base: `7866d85578a6d7ca02409ff38f274733706f092a`
 - Base branch: `origin/agent/apple-review-compliance`
-- Latest hardening commit: `fdedfe4` (`refactor(wordpress): isolate bootstrap and shared API helpers`).
+- Latest hardening commit: `eba6b7f` (`feat(catalog): add incremental read model and bounded queries`).
 - No remote push has been performed.

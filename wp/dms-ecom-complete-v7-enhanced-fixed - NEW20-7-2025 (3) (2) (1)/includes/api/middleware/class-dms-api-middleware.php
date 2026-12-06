@@ -1,0 +1,111 @@
+<?php
+/**
+ * Shared REST request identity, timing, payload metrics, and V2 rate limits.
+ */
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+final class DMS_API_Middleware {
+    /** @var array<string,array<string,mixed>> */
+    private static $requests = array();
+
+    public static function register_hooks() {
+        add_filter('rest_pre_dispatch', array(__CLASS__, 'begin_request'), 5, 3);
+        add_filter('rest_post_dispatch', array(__CLASS__, 'finish_request'), 100, 3);
+    }
+
+    public static function begin_request($result, $server, $request) {
+        if (!($request instanceof WP_REST_Request) || strpos((string) $request->get_route(), '/dms/') !== 0) {
+            return $result;
+        }
+        $request_id = function_exists('wp_generate_uuid4') ? wp_generate_uuid4() : uniqid('dms-', true);
+        $correlation_id = sanitize_text_field((string) $request->get_header('X-Correlation-ID'));
+        if ($correlation_id === '' || strlen($correlation_id) > 80 || !preg_match('/^[A-Za-z0-9._:-]+$/', $correlation_id)) {
+            $correlation_id = $request_id;
+        }
+        self::$requests[self::key($request)] = array(
+            'start' => microtime(true),
+            'request_id' => $request_id,
+            'correlation_id' => $correlation_id,
+        );
+        return $result;
+    }
+
+    public static function finish_request($response, $server, $request) {
+        if (!($request instanceof WP_REST_Request) || strpos((string) $request->get_route(), '/dms/') !== 0) {
+            return $response;
+        }
+        $meta = self::metadata($request);
+        $duration_ms = max(0, (microtime(true) - (float) $meta['start']) * 1000);
+        if ($response instanceof WP_HTTP_Response) {
+            $response->header('X-Request-ID', (string) $meta['request_id']);
+            $response->header('X-Correlation-ID', (string) $meta['correlation_id']);
+            $payload = wp_json_encode($response->get_data());
+            $response->header('X-Payload-Bytes', (string) strlen((string) $payload));
+            if ((defined('WP_DEBUG') && WP_DEBUG) || apply_filters('dms_api_expose_server_timing', false, $request)) {
+                $response->header('Server-Timing', 'app;dur=' . number_format($duration_ms, 2, '.', ''));
+            }
+            if (strpos((string) $request->get_route(), '/dms/v2') === 0 && $response->get_status() >= 400) {
+                $data = $response->get_data();
+                if (is_array($data)) {
+                    $data['request_id'] = (string) $meta['request_id'];
+                    $response->set_data($data);
+                }
+            }
+        }
+        unset(self::$requests[self::key($request)]);
+        return $response;
+    }
+
+    /**
+     * Apply authentication and a bounded per-client V2 request budget.
+     */
+    public static function allow_catalog_request(WP_REST_Request $request) {
+        $allowed = function_exists('dms_permission_guest_or_auth')
+            ? dms_permission_guest_or_auth($request)
+            : false;
+        if ($allowed !== true) {
+            return $allowed;
+        }
+        return self::rate_limit($request, 180, 60);
+    }
+
+    public static function allow_health_request(WP_REST_Request $request) {
+        return self::rate_limit($request, 60, 60);
+    }
+
+    private static function rate_limit(WP_REST_Request $request, $limit, $window) {
+        $user_id = get_current_user_id();
+        $remote = isset($_SERVER['REMOTE_ADDR']) ? (string) $_SERVER['REMOTE_ADDR'] : 'unknown';
+        $identity = $user_id > 0 ? 'user:' . $user_id : 'ip:' . $remote;
+        $bucket = (int) floor(time() / $window);
+        $key = 'dms_rl_' . md5($identity . '|' . $request->get_route() . '|' . $bucket);
+        $count = (int) get_transient($key);
+        if ($count >= $limit) {
+            return new WP_Error(
+                'rate_limit_exceeded',
+                'Too many requests. Please retry shortly.',
+                array('status' => 429, 'retry_after' => max(1, $window - (time() % $window)))
+            );
+        }
+        set_transient($key, $count + 1, $window + 5);
+        return true;
+    }
+
+    private static function metadata($request) {
+        $key = self::key($request);
+        if (isset(self::$requests[$key])) {
+            return self::$requests[$key];
+        }
+        $fallback_id = function_exists('wp_generate_uuid4') ? wp_generate_uuid4() : uniqid('dms-', true);
+        return array('start' => microtime(true), 'request_id' => $fallback_id, 'correlation_id' => $fallback_id);
+    }
+
+    private static function key($request) {
+        return function_exists('spl_object_id') ? (string) spl_object_id($request) : spl_object_hash($request);
+    }
+}
+
+DMS_API_Middleware::register_hooks();

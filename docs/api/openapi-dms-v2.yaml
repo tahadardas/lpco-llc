@@ -1,0 +1,181 @@
+openapi: 3.0.3
+info:
+  title: LPCO DMS API V2
+  version: 2.0.0
+  description: Backward-compatible lightweight catalogue contracts. Existing /dms/v1 routes remain supported.
+servers:
+  - url: https://lpco-llc.com/wp-json
+paths:
+  /dms/v2/health:
+    get:
+      operationId: getHealth
+      responses:
+        '200':
+          description: Lightweight service health; no catalogue or customer data is loaded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /dms/v2/home-bootstrap:
+    get:
+      operationId: getHomeBootstrap
+      security:
+        - bearerAuth: []
+        - {}
+      parameters:
+        - in: query
+          name: guest
+          schema: { type: boolean }
+        - in: query
+          name: include
+          description: Comma-separated categories,brands,featured,latest,slider.
+          schema: { type: string }
+        - in: query
+          name: category_limit
+          schema: { type: integer, minimum: 1, maximum: 30, default: 12 }
+        - in: query
+          name: brand_limit
+          schema: { type: integer, minimum: 1, maximum: 30, default: 12 }
+        - in: query
+          name: product_limit
+          schema: { type: integer, minimum: 1, maximum: 20, default: 8 }
+      responses:
+        '200':
+          description: Lightweight home sections and revision.
+          headers:
+            ETag: { schema: { type: string } }
+            X-Request-ID: { schema: { type: string } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HomeBootstrap'
+        '304': { description: Revision and requested scope are unchanged. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /dms/v2/catalog/changes:
+    get:
+      operationId: getCatalogChanges
+      security:
+        - bearerAuth: []
+        - {}
+      parameters:
+        - in: query
+          name: guest
+          schema: { type: boolean }
+        - in: query
+          name: cursor
+          schema: { type: integer, format: int64, minimum: 0, default: 0 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+      responses:
+        '200':
+          description: Resumable ordered catalogue changes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogChanges'
+        '503':
+          description: Initial rebuild is still running; client should use a snapshot/fallback and retry.
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /dms/v2/products/{id}:
+    get:
+      operationId: getProductDetails
+      security:
+        - bearerAuth: []
+        - {}
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer, minimum: 1 }
+        - in: query
+          name: guest
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Full product details loaded on demand.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductDetails'
+        '404': { description: Product not found or hidden. }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  responses:
+    Unauthorized:
+      description: Authentication failed.
+    RateLimited:
+      description: Per-client request budget exceeded.
+  schemas:
+    Health:
+      type: object
+      required: [status, plugin_version, schema_version, catalog_index_ready, time_gmt]
+      properties:
+        status: { type: string, enum: [ok] }
+        plugin_version: { type: string }
+        schema_version: { type: string }
+        catalog_index_ready: { type: boolean }
+        time_gmt: { type: string, format: date-time }
+    HomeBootstrap:
+      type: object
+      required: [catalog_revision, layout, layout_config, banners]
+      properties:
+        catalog_revision: { type: string }
+        layout: { type: object, additionalProperties: true }
+        layout_config: { type: object, additionalProperties: true }
+        banners: { type: array, items: { type: object, additionalProperties: true } }
+        categories: { type: array, items: { type: object, additionalProperties: true } }
+        brands: { type: array, items: { type: object, additionalProperties: true } }
+        slider_products: { type: array, items: { $ref: '#/components/schemas/ProductList' } }
+        featured_products: { type: array, items: { $ref: '#/components/schemas/ProductList' } }
+        latest_products: { type: array, items: { $ref: '#/components/schemas/ProductList' } }
+    ProductList:
+      type: object
+      required: [id, name, slug, stock_status, in_stock, unit_options, currency]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        slug: { type: string }
+        sku: { type: string }
+        thumbnail_url: { type: string, format: uri, nullable: true }
+        stock_status: { type: string }
+        in_stock: { type: boolean }
+        featured: { type: boolean }
+        brand: { type: object, nullable: true, additionalProperties: true }
+        categories: { type: array, items: { type: object, additionalProperties: true } }
+        unit_options: { type: array, items: { type: object, additionalProperties: true } }
+        currency: { type: string }
+        sort_order: { type: integer }
+        modified_gmt: { type: string }
+    ProductDetails:
+      allOf:
+        - $ref: '#/components/schemas/ProductList'
+        - type: object
+          properties:
+            description: { type: string }
+            short_description: { type: string }
+            images: { type: array, items: { type: object, additionalProperties: true } }
+    CatalogChange:
+      type: object
+      required: [revision, product_id, operation, changed_gmt]
+      properties:
+        revision: { type: integer, format: int64 }
+        product_id: { type: integer }
+        operation: { type: string, enum: [upsert, delete] }
+        changed_gmt: { type: string }
+        product: { $ref: '#/components/schemas/ProductList', nullable: true }
+    CatalogChanges:
+      type: object
+      required: [items, next_cursor, has_more, catalog_revision]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/CatalogChange' } }
+        next_cursor: { type: integer, format: int64 }
+        has_more: { type: boolean }
+        catalog_revision: { type: string }
