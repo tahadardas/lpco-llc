@@ -4,7 +4,7 @@ Last updated: 2026-12-06
 
 ## Active phase
 
-Phase 5 — V2 API contracts and reliability (implemented locally; live integration verification pending).
+Phase 6 — asynchronous background jobs (implemented locally; Action Scheduler staging verification pending).
 
 Current work order:
 
@@ -17,6 +17,7 @@ Current work order:
 Phase 1 was committed locally as `4ba1ebb`.
 Phase 2 was committed locally as `fdedfe4`.
 Phase 3/4 was committed locally as `eba6b7f`.
+Phase 5 was committed locally as `60d6ea3`.
 
 ## Confirmed findings
 
@@ -79,6 +80,14 @@ Phase 3/4 was committed locally as `eba6b7f`.
 - Added revision/scope-based ETags, 304 handling before expensive home assembly, request/correlation IDs, response size metrics, optional Server-Timing, and bounded per-client V2 rate limits.
 - Added `docs/api/openapi-dms-v2.yaml` plus a V1/V2 route compatibility regression guard.
 
+## Phase 6 implementation
+
+- Changed notification requests to persist the inbox notification first and enqueue delivery instead of performing serial FCM calls in the HTTP request.
+- Added durable 100-token jobs through WooCommerce Action Scheduler with a WP-Cron fallback.
+- Added cursor-based batch continuation, exponential retry delay, invalid-token cleanup, and receipt-based duplicate-delivery prevention.
+- Added job state (`queued`, `running`, `retrying`, `completed`, `cancelled`), sent/failed counters, attempts, and an authenticated admin status/retry endpoint.
+- Preserved inbox availability when FCM is not configured and preserved the existing notification send response fields while adding queue status.
+
 ## Local tool constraints
 
 - Flutter 3.44.9 and Dart 3.12.2 are available.
@@ -104,6 +113,8 @@ Phase 3/4 was committed locally as `eba6b7f`.
 - `includes/api/middleware/class-dms-api-middleware.php` — request IDs, timing, payload metrics, and V2 rate limits.
 - `includes/api/v2/class-dms-v2-controller.php` — health, home bootstrap, changes, and product detail endpoints.
 - `docs/api/openapi-dms-v2.yaml` — V2 contract.
+- `includes/modules/notifications/class-dms-notification-job-service.php` — durable batched push queue and recovery controls.
+- `tests/test-notification-jobs-cli.php` — synchronous-send and job-control regression guard.
 - Apple-review branch files were reconciled into the working tree while preserving local service-centre changes; unrelated files remain unstaged.
 
 ## Verification log
@@ -123,10 +134,11 @@ Phase 3/4 was committed locally as `eba6b7f`.
 - PHPStan discovery found no Composer project, PHPStan configuration, or executable. No analysis dependency was added because dependency upgrades/additions are outside the current authorization.
 - Catalogue read-model CLI regression suite passed. Live `dbDelta`, Action Scheduler, query-plan (`EXPLAIN`), and Before/After SQL/latency measurements remain pending a disposable WordPress/WooCommerce database.
 - V1 compatibility/V2/OpenAPI contract regression suite passed; live HTTP integration, ETag, and rate-limit tests remain pending a WordPress REST staging runtime.
+- Asynchronous notification source regression suite passed; live FCM/Action Scheduler delivery and retry behavior remain pending a safe staging site.
 
 ## Last repository baseline
 
 - Local branch base: `7866d85578a6d7ca02409ff38f274733706f092a`
 - Base branch: `origin/agent/apple-review-compliance`
-- Latest hardening commit: `eba6b7f` (`feat(catalog): add incremental read model and bounded queries`).
+- Latest hardening commit: `60d6ea3` (`feat(api): introduce lightweight versioned catalog contracts`).
 - No remote push has been performed.
