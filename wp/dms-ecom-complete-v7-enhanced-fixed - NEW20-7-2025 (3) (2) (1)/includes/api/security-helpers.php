@@ -98,6 +98,10 @@ function lpco_dms_set_api_cache_versions($versions) {
 if (!function_exists('lpco_dms_api_cache_version')) {
 function lpco_dms_api_cache_version($bucket = 'catalog') {
     $bucket = sanitize_key((string) $bucket);
+    $dedicated = get_option('lpco_dms_api_cache_version_' . $bucket, null);
+    if ($dedicated !== null && is_numeric($dedicated)) {
+        return max(1, (int) $dedicated);
+    }
     $versions = lpco_dms_get_api_cache_versions();
     $version = isset($versions[$bucket]) ? (int) $versions[$bucket] : 1;
     return max(1, $version);
@@ -106,11 +110,24 @@ function lpco_dms_api_cache_version($bucket = 'catalog') {
 
 if (!function_exists('lpco_dms_bump_api_cache_version')) {
 function lpco_dms_bump_api_cache_version($bucket = 'catalog') {
+    global $wpdb;
     $bucket = sanitize_key((string) $bucket);
+    $option_name = 'lpco_dms_api_cache_version_' . $bucket;
+    add_option($option_name, lpco_dms_api_cache_version($bucket), '', false);
+    if (isset($wpdb) && is_object($wpdb)) {
+        $wpdb->query($wpdb->prepare(
+            "UPDATE {$wpdb->options}
+             SET option_value = CAST(option_value AS UNSIGNED) + 1
+             WHERE option_name = %s",
+            $option_name
+        ));
+        wp_cache_delete($option_name, 'options');
+    }
+    $next = max(1, (int) get_option($option_name, 1));
     $versions = lpco_dms_get_api_cache_versions();
-    $versions[$bucket] = lpco_dms_api_cache_version($bucket) + 1;
+    $versions[$bucket] = $next;
     lpco_dms_set_api_cache_versions($versions);
-    return $versions[$bucket];
+    return $next;
 }
 }
 
@@ -310,18 +327,31 @@ function lpco_dms_clear_catalog_cache($reason = '', $product_id = 0) {
     }
 
     $product_id = absint($product_id);
+    global $wpdb;
     $current = lpco_dms_catalog_revision();
     $now = function_exists('current_time') ? (int) current_time('timestamp', true) : time();
     $next = max($current + 1, $now);
 
-    update_option('lpco_dms_catalog_revision', $next, false);
+    if (isset($wpdb) && is_object($wpdb)) {
+        add_option('lpco_dms_catalog_revision', $current, '', false);
+        $wpdb->query($wpdb->prepare(
+            "UPDATE {$wpdb->options}
+             SET option_value = GREATEST(CAST(option_value AS UNSIGNED) + 1, %d)
+             WHERE option_name = %s",
+            $now,
+            'lpco_dms_catalog_revision'
+        ));
+        wp_cache_delete('lpco_dms_catalog_revision', 'options');
+        $next = (int) get_option('lpco_dms_catalog_revision', $next);
+    } else {
+        update_option('lpco_dms_catalog_revision', $next, false);
+    }
     update_option('lpco_dms_products_updated_at', gmdate('Y-m-d H:i:s'), false);
     lpco_dms_bump_api_cache_version('catalog');
     wp_cache_delete('api_cache_versions', 'dms_api');
-    lpco_dms_delete_catalog_transients();
 
-    if (function_exists('wc_delete_product_transients')) {
-        wc_delete_product_transients($product_id > 0 ? $product_id : 0);
+    if ($product_id > 0 && function_exists('wc_delete_product_transients')) {
+        wc_delete_product_transients($product_id);
     }
     if ($product_id > 0 && function_exists('clean_post_cache')) {
         clean_post_cache($product_id);
@@ -334,6 +364,55 @@ function lpco_dms_clear_catalog_cache($reason = '', $product_id = 0) {
     ));
 
     return $next;
+}
+}
+
+if (!function_exists('lpco_dms_queue_catalog_invalidation')) {
+function lpco_dms_queue_catalog_invalidation($reason = '', $product_id = 0) {
+    $product_id = absint($product_id);
+    if (!isset($GLOBALS['lpco_dms_catalog_invalidation_queue'])) {
+        $GLOBALS['lpco_dms_catalog_invalidation_queue'] = array(
+            'reasons' => array(),
+            'products' => array(),
+            'registered' => false,
+        );
+    }
+    $queue =& $GLOBALS['lpco_dms_catalog_invalidation_queue'];
+    $reason = sanitize_key((string) $reason);
+    if ($reason !== '') {
+        $queue['reasons'][$reason] = true;
+    }
+    if ($product_id > 0) {
+        $queue['products'][$product_id] = true;
+    }
+    if (!$queue['registered']) {
+        $queue['registered'] = true;
+        add_action('shutdown', 'lpco_dms_flush_catalog_invalidation_queue', 5);
+    }
+}
+}
+
+if (!function_exists('lpco_dms_flush_catalog_invalidation_queue')) {
+function lpco_dms_flush_catalog_invalidation_queue() {
+    $queue = $GLOBALS['lpco_dms_catalog_invalidation_queue'] ?? array();
+    unset($GLOBALS['lpco_dms_catalog_invalidation_queue']);
+    $product_ids = array_values(array_filter(array_map('absint', array_keys((array) ($queue['products'] ?? array())))));
+    $reasons = array_keys((array) ($queue['reasons'] ?? array()));
+    if (empty($reasons) && empty($product_ids)) {
+        return;
+    }
+    $single_product_id = count($product_ids) === 1 ? $product_ids[0] : 0;
+    lpco_dms_clear_catalog_cache(implode(',', array_slice($reasons, 0, 8)), $single_product_id);
+    if (count($product_ids) > 1) {
+        foreach ($product_ids as $product_id) {
+            if (function_exists('wc_delete_product_transients')) {
+                wc_delete_product_transients($product_id);
+            }
+            if (function_exists('clean_post_cache')) {
+                clean_post_cache($product_id);
+            }
+        }
+    }
 }
 }
 
@@ -358,7 +437,7 @@ function lpco_dms_clear_catalog_cache_for_product($product_or_id = 0, $reason = 
     if ($post_id <= 0 || get_post_type($post_id) !== 'product') {
         return;
     }
-    lpco_dms_clear_catalog_cache($reason, $post_id);
+    lpco_dms_queue_catalog_invalidation($reason, $post_id);
 }
 }
 
@@ -398,7 +477,7 @@ function lpco_dms_clear_catalog_cache_for_post_meta($meta_id, $post_id, $meta_ke
         return;
     }
 
-    lpco_dms_clear_catalog_cache('product_meta_' . (string) $meta_key, $post_id);
+    lpco_dms_queue_catalog_invalidation('product_meta_' . (string) $meta_key, $post_id);
 }
 }
 
@@ -407,7 +486,7 @@ function lpco_dms_clear_catalog_cache_for_status_transition($new_status, $old_st
     if (!($post instanceof WP_Post) || $post->post_type !== 'product' || $new_status === $old_status) {
         return;
     }
-    lpco_dms_clear_catalog_cache('product_status_' . $old_status . '_to_' . $new_status, $post->ID);
+    lpco_dms_queue_catalog_invalidation('product_status_' . $old_status . '_to_' . $new_status, $post->ID);
 }
 }
 
@@ -423,7 +502,7 @@ function lpco_dms_clear_catalog_cache_for_terms($object_id = 0, $terms = null, $
         $product_id = 0;
     }
 
-    lpco_dms_clear_catalog_cache('terms_' . ($taxonomy ?: current_filter()), $product_id);
+    lpco_dms_queue_catalog_invalidation('terms_' . ($taxonomy ?: current_filter()), $product_id);
 }
 }
 
@@ -435,7 +514,7 @@ function lpco_dms_clear_catalog_cache_for_stock($product_or_id = 0, ...$args) {
 
 if (!function_exists('lpco_dms_clear_catalog_cache_for_taxonomy')) {
 function lpco_dms_clear_catalog_cache_for_taxonomy(...$args) {
-    lpco_dms_clear_catalog_cache(current_filter(), 0);
+    lpco_dms_queue_catalog_invalidation(current_filter(), 0);
 }
 }
 

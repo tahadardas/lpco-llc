@@ -28,6 +28,11 @@ define('DMS_ECOM_PATH', plugin_dir_path(__FILE__));
 require_once DMS_ECOM_PATH . 'includes/modules/pricing/class-dms-pricing-service.php';
 require_once DMS_ECOM_PATH . 'includes/modules/orders/class-dms-order-idempotency-store.php';
 require_once DMS_ECOM_PATH . 'includes/modules/orders/class-dms-order-service.php';
+require_once DMS_ECOM_PATH . 'includes/core/database/class-dms-database-migrator.php';
+require_once DMS_ECOM_PATH . 'includes/modules/catalog/class-dms-catalog-read-model.php';
+
+DMS_Database_Migrator::register(__FILE__);
+DMS_Catalog_Read_Model::register_hooks();
 
 // JWT secret must be configured in wp-config.php (fail closed, no local fallback secret).
 if (!defined('JWT_AUTH_SECRET_KEY') || trim((string) JWT_AUTH_SECRET_KEY) === '') {

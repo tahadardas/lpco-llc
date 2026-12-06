@@ -4,7 +4,7 @@ Last updated: 2026-12-06
 
 ## Active phase
 
-Phase 2 — WordPress backend architecture (implemented locally; runtime staging verification pending).
+Phase 3/4 — database, catalogue read model, and cache engineering (implemented locally; database staging verification pending).
 
 Current work order:
 
@@ -15,6 +15,7 @@ Current work order:
 5. Continue through database/catalog performance, API, Flutter, integration, and release phases.
 
 Phase 1 was committed locally as `4ba1ebb`.
+Phase 2 was committed locally as `fdedfe4`.
 
 ## Confirmed findings
 
@@ -55,6 +56,18 @@ Phase 1 was committed locally as `4ba1ebb`.
 - Removed duplicate `function_exists` implementations from catalogue/security files so include order no longer selects behavior.
 - Added a CLI regression guard that verifies admin-only isolation and duplicate API function ownership.
 
+## Phase 3/4 implementation
+
+- Added versioned, repeatable, non-destructive `dbDelta` migrations for rebuildable catalogue index, term relation, search, exact identifier, and change-log tables.
+- Added incremental per-product indexing for visibility, stock state, manual sorting, brand/category relations, SKU/barcodes/codes, normalized Arabic search text, and catalogue revision.
+- Added a resumable 100-product rebuild job using WooCommerce Action Scheduler when available and WP-Cron as a fallback.
+- Added indexed batch counts for categories and brands and one grouped brand/category relationship query, with V1-compatible fallbacks until the initial index is ready.
+- Added B-tree exact identifier lookup and normalized partial search before the legacy posts/postmeta fallback.
+- Removed `per_page=-1` from home-by-category; each category now requests only its bounded product count and the undefined `force_refresh` variable is fixed.
+- Corrected search pagination and added filter-before-pagination handling for authenticated price, attribute, SKU/barcode, and price-sort filters so totals represent the matching set.
+- Added atomic option increments for catalogue/cache revisions and request-level invalidation coalescing; versioned keys replace transient-table deletion on ordinary updates.
+- Added a CLI regression suite for schema/index declarations, Arabic normalization, bounded home queries, and pagination guards.
+
 ## Local tool constraints
 
 - Flutter 3.44.9 and Dart 3.12.2 are available.
@@ -73,6 +86,9 @@ Phase 1 was committed locally as `4ba1ebb`.
 - Flutter order repository and focused PHP/Flutter tests — structured conflict handling and regression coverage.
 - `includes/core/bootstrap/class-dms-plugin-bootstrap.php` — request-aware shared/admin loading.
 - `tests/test-bootstrap-architecture-cli.php` — architecture ownership regression guard.
+- `includes/core/database/class-dms-database-migrator.php` — versioned read-model migrations.
+- `includes/modules/catalog/class-dms-catalog-read-model.php` — incremental index, search, counts, changes, and rebuild jobs.
+- `tests/test-catalog-read-model-cli.php` — catalogue database/query regression guards.
 - Apple-review branch files were reconciled into the working tree while preserving local service-centre changes; unrelated files remain unstaged.
 
 ## Verification log
@@ -90,10 +106,11 @@ Phase 1 was committed locally as `4ba1ebb`.
 - No dependency versions were changed by the hardening work.
 - Phase 2 PHP syntax checks and the bootstrap/helper ownership regression test passed.
 - PHPStan discovery found no Composer project, PHPStan configuration, or executable. No analysis dependency was added because dependency upgrades/additions are outside the current authorization.
+- Catalogue read-model CLI regression suite passed. Live `dbDelta`, Action Scheduler, query-plan (`EXPLAIN`), and Before/After SQL/latency measurements remain pending a disposable WordPress/WooCommerce database.
 
 ## Last repository baseline
 
 - Local branch base: `7866d85578a6d7ca02409ff38f274733706f092a`
 - Base branch: `origin/agent/apple-review-compliance`
-- Latest hardening commit: `4ba1ebb` (`feat(security): enforce authoritative orders and session isolation`).
+- Latest hardening commit: `fdedfe4` (`refactor(wordpress): isolate bootstrap and shared API helpers`).
 - No remote push has been performed.

@@ -115,7 +115,7 @@ function dms_ecom_is_hidden_term_for_app($term, $taxonomy = 'product_cat') {
 }
 
 if (!function_exists('dms_format_category_term')) {
-function dms_format_category_term($term) {
+function dms_format_category_term($term, $visible_count_override = null) {
     if (!$term || is_wp_error($term)) return null;
     $term_id = $term->term_id;
     $is_hidden = function_exists('dms_ecom_is_hidden_term_for_app') ? dms_ecom_is_hidden_term_for_app($term) : false;
@@ -132,9 +132,11 @@ function dms_format_category_term($term) {
     }
     $show_in_app = function_exists('dms_ecom_is_hidden_term_for_app') ? !dms_ecom_is_hidden_term_for_app($term) : true;
     $menu_order = function_exists('dms_ecom_get_term_meta_value') ? intval(dms_ecom_get_term_meta_value($term_id, 'menu_order')) : 0;
-    $visible_count = function_exists('dms_ecom_get_visible_term_product_count')
-        ? dms_ecom_get_visible_term_product_count('product_cat', $term_id, true)
-        : intval($term->count);
+    $visible_count = $visible_count_override !== null
+        ? max(0, intval($visible_count_override))
+        : (function_exists('dms_ecom_get_visible_term_product_count')
+            ? dms_ecom_get_visible_term_product_count('product_cat', $term_id, true)
+            : intval($term->count));
     
     return array(
         'id'          => intval($term_id),
@@ -723,9 +725,15 @@ function dms_ecom_find_product_ids_by_exact_barcode($barcode, $limit = 25) {
 
     $limit = max(1, absint($limit));
     $ids = array();
+    $candidates = dms_ecom_catalog_barcode_match_candidates($barcode);
+    if (class_exists('DMS_Catalog_Read_Model') && DMS_Catalog_Read_Model::is_ready()) {
+        $indexed_ids = DMS_Catalog_Read_Model::exact_identifier_product_ids($candidates, $limit);
+        if (is_array($indexed_ids)) {
+            return $indexed_ids;
+        }
+    }
     $meta_keys = dms_ecom_catalog_exact_barcode_meta_keys();
     $meta_placeholders = implode(',', array_fill(0, count($meta_keys), '%s'));
-    $candidates = dms_ecom_catalog_barcode_match_candidates($barcode);
     $value_placeholders = implode(',', array_fill(0, count($candidates), '%s'));
 
     $sql = $wpdb->prepare(
@@ -896,6 +904,16 @@ function dms_ecom_get_visible_term_product_count($taxonomy, $term_id, $include_c
         return $count_cache[$cache_key];
     }
 
+    if (class_exists('DMS_Catalog_Read_Model') && DMS_Catalog_Read_Model::is_ready()) {
+        $indexed_counts = $include_children && $taxonomy === 'product_cat'
+            ? DMS_Catalog_Read_Model::visible_category_counts(array($term_id))
+            : DMS_Catalog_Read_Model::visible_term_counts($taxonomy, array($term_id));
+        if (is_array($indexed_counts)) {
+            $count_cache[$cache_key] = (int) ($indexed_counts[$term_id] ?? 0);
+            return $count_cache[$cache_key];
+        }
+    }
+
     $query = class_exists('WP_Query') ? new WP_Query(array(
         'post_type' => 'product',
         'post_status' => 'publish',
@@ -1010,6 +1028,12 @@ function dms_ecom_find_catalog_search_ids($search, $limit = 2000) {
     if ($search === '' || !isset($wpdb) || !is_object($wpdb)) return array();
 
     $limit = max(1, absint($limit));
+    if (class_exists('DMS_Catalog_Read_Model') && DMS_Catalog_Read_Model::is_ready()) {
+        $indexed_ids = DMS_Catalog_Read_Model::search_product_ids($search, $limit);
+        if (is_array($indexed_ids)) {
+            return $indexed_ids;
+        }
+    }
     $ids = array();
     $meta_keys = dms_ecom_catalog_search_meta_keys();
     $meta_placeholders = implode(',', array_fill(0, count($meta_keys), '%s'));
@@ -1240,6 +1264,19 @@ function dms_get_products_plus($request) {
     $featured_only = is_object($request) && method_exists($request, 'get_param') ? dms_ecom_truthy_param($request->get_param('featured')) : false;
     $orderby = is_object($request) && method_exists($request, 'get_param') ? strtolower(trim((string) $request->get_param('orderby'))) : '';
     $order = is_object($request) && method_exists($request, 'get_param') ? strtoupper(trim((string) $request->get_param('order'))) : 'DESC';
+    $sort = is_object($request) && method_exists($request, 'get_param') ? strtolower(trim((string) $request->get_param('sort'))) : '';
+    $min_price_param = is_object($request) && method_exists($request, 'get_param') ? ($request->get_param('min_price') ?? $request->get_param('minPrice')) : null;
+    $max_price_param = is_object($request) && method_exists($request, 'get_param') ? ($request->get_param('max_price') ?? $request->get_param('maxPrice')) : null;
+    $attribute_param = is_object($request) && method_exists($request, 'get_param') ? trim((string) $request->get_param('attribute')) : '';
+    $attribute_term_param = is_object($request) && method_exists($request, 'get_param') ? trim((string) $request->get_param('attribute_term')) : '';
+    $sku_param = is_object($request) && method_exists($request, 'get_param') ? trim((string) $request->get_param('sku')) : '';
+    $needs_php_pagination = $min_price_param !== null
+        || $max_price_param !== null
+        || ($attribute_param !== '' && $attribute_term_param !== '')
+        || $sku_param !== ''
+        || ($barcode !== '' && !$exact_barcode)
+        || $orderby === 'price'
+        || in_array($sort, array('price_asc', 'price_desc'), true);
     $is_guest = function_exists('lpco_dms_is_guest_request') ? lpco_dms_is_guest_request($request) : true;
     $force_refresh = is_object($request) && method_exists($request, 'get_param')
         ? dms_ecom_truthy_param($request->get_param('force_refresh'))
@@ -1319,8 +1356,8 @@ function dms_get_products_plus($request) {
             }
             $args['post__in'] = $search_ids;
             $args['orderby'] = 'post__in';
-            $args['posts_per_page'] = min($per_page, count($search_ids));
-            $args['paged'] = 1;
+            $args['posts_per_page'] = $per_page;
+            $args['paged'] = $page;
         }
 
         if ($featured_only) {
@@ -1347,6 +1384,14 @@ function dms_get_products_plus($request) {
         if ($orderby === 'date') {
             $args['orderby'] = 'date';
             $args['order'] = $order === 'ASC' ? 'ASC' : 'DESC';
+        }
+        if ($needs_php_pagination) {
+            // These filters depend on the authenticated pricing DTO or expanded
+            // attributes. Filter the complete already-scoped result set first,
+            // then paginate, so totals never describe only one pre-filtered page.
+            $args['posts_per_page'] = -1;
+            $args['paged'] = 1;
+            $args['no_found_rows'] = true;
         }
     }
     
@@ -1483,7 +1528,20 @@ function dms_get_products_plus($request) {
     if (function_exists('wp_reset_postdata')) wp_reset_postdata();
     if (function_exists('dms_ecom_filter_products_plus_response')) $products = dms_ecom_filter_products_plus_response($products, $request);
     if (function_exists('dms_ecom_sort_products_plus_response')) $products = dms_ecom_sort_products_plus_response($products, $request);
-    $meta = dms_ecom_products_plus_meta($query, $page, $per_page, count($products));
+    if ($needs_php_pagination && empty($include_ids)) {
+        $matching_total = count($products);
+        $products = array_slice($products, ($page - 1) * $per_page, $per_page);
+        $meta = array(
+            'page' => $page,
+            'per_page' => $per_page,
+            'count' => count($products),
+            'total' => $matching_total,
+            'total_pages' => (int) ceil($matching_total / $per_page),
+            'catalog_revision' => function_exists('lpco_dms_catalog_revision') ? (string) lpco_dms_catalog_revision() : '',
+        );
+    } else {
+        $meta = dms_ecom_products_plus_meta($query, $page, $per_page, count($products));
+    }
     if ($barcode !== '' && $exact_barcode) {
         $meta['barcode_lookup'] = array(
             'exact' => true,
@@ -1502,9 +1560,14 @@ function dms_get_categories_base($request) {
     $terms = function_exists('get_terms') ? get_terms(array('taxonomy' => 'product_cat', 'hide_empty' => false, 'pad_counts' => true, 'update_term_meta_cache' => true, 'orderby' => 'menu_order', 'order' => 'ASC')) : array();
     if (is_wp_error($terms)) return $terms;
     
+    $term_ids = array_map('absint', wp_list_pluck((array) $terms, 'term_id'));
+    $indexed_counts = class_exists('DMS_Catalog_Read_Model')
+        ? DMS_Catalog_Read_Model::visible_category_counts($term_ids)
+        : null;
     $results = array();
     foreach ($terms as $t) {
-        $formatted = dms_format_category_term($t);
+        $count_override = is_array($indexed_counts) ? (int) ($indexed_counts[$t->term_id] ?? 0) : null;
+        $formatted = dms_format_category_term($t, $count_override);
         if ($formatted) {
             $results[] = $formatted;
         }
@@ -1551,11 +1614,18 @@ function dms_get_categories_auth($request) {
 
 if (!function_exists('dms_home_by_category')) {
 function dms_home_by_category($request) {
-    $per_category = is_object($request) && method_exists($request, 'get_param') ? max(-1, intval($request->get_param('per_category') ?: -1)) : -1;
+    $requested_limit = is_object($request) && method_exists($request, 'get_param')
+        ? intval($request->get_param('per_category'))
+        : 0;
+    $default_limit = max(1, (int) apply_filters('dms_home_by_category_default_limit', 12));
+    $per_category = $requested_limit > 0 ? min(50, $requested_limit) : min(50, $default_limit);
     $is_guest = function_exists('lpco_dms_is_guest_request') ? lpco_dms_is_guest_request($request) : true;
     list($uid, $grp, $cur) = dms_ecom_get_request_user_context($request, $is_guest);
     $ckey = $is_guest ? (function_exists('lpco_dms_guest_cache_key') ? lpco_dms_guest_cache_key('home_by_category', $request) : '') : (function_exists('lpco_dms_auth_cache_key') ? lpco_dms_auth_cache_key('home_by_category', $request, $uid, $grp, $cur) : '');
-    if ($ckey && function_exists('lpco_dms_guest_cache_get') && ($cached = ($is_guest ? lpco_dms_guest_cache_get($ckey) : (function_exists('lpco_dms_auth_cache_get') ? lpco_dms_auth_cache_get($ckey) : false))) !== false) {
+    $force_refresh = is_object($request) && method_exists($request, 'get_param')
+        ? dms_ecom_truthy_param($request->get_param('force_refresh'))
+        : false;
+    if (!$force_refresh && $ckey && function_exists('lpco_dms_guest_cache_get') && ($cached = ($is_guest ? lpco_dms_guest_cache_get($ckey) : (function_exists('lpco_dms_auth_cache_get') ? lpco_dms_auth_cache_get($ckey) : false))) !== false) {
         if ($is_guest && function_exists('dms_send_cache_headers') && function_exists('wp_json_encode')) dms_send_cache_headers('home_by_category_guest_' . md5(wp_json_encode($cached)));
         elseif (!$is_guest && function_exists('dms_send_private_cache_headers')) dms_send_private_cache_headers();
         return $cached;
@@ -1564,30 +1634,23 @@ function dms_home_by_category($request) {
     if (is_wp_error($cats)) return $cats;
     if (empty($cats)) return array('categories' => array());
     
-    $all_prods = array();
-    if (class_exists('WP_REST_Request')) {
-        $preq = new WP_REST_Request('GET', '/dms/v1/products');
-        $preq->set_param('per_page', -1); $preq->set_param('page', 1); $preq->set_param('stock_order', 'in_first');
-        if ($is_guest) $preq->set_param('guest', 1);
-        if (is_object($request) && method_exists($request, 'get_param')) {
-            if ($request->get_param('user_group')) $preq->set_param('user_group', $request->get_param('user_group'));
-            if ($request->get_param('currency')) $preq->set_param('currency', $request->get_param('currency'));
-        }
-        if (function_exists('dms_get_products_with_prices')) {
-            $all_prods = dms_get_products_with_prices($preq);
-        }
-    }
-    
-    if (is_wp_error($all_prods)) $all_prods = array();
-    $by_cat = array();
-    foreach ($all_prods as $p) {
-        if (empty($p['categories'])) continue;
-        foreach ($p['categories'] as $c_item) { if ($cid = (int)($c_item['id']??0)) $by_cat[$cid][] = $p; }
-    }
     $resp = array();
     foreach ($cats as $c) {
-        $c_prods = $by_cat[$c['id']] ?? array();
-        if ($per_category > 0) $c_prods = array_slice($c_prods, 0, $per_category);
+        $c_prods = array();
+        if (class_exists('WP_REST_Request') && function_exists('dms_get_products_with_prices')) {
+            $products_request = new WP_REST_Request('GET', '/dms/v1/products');
+            $products_request->set_param('category', (int) $c['id']);
+            $products_request->set_param('per_page', $per_category);
+            $products_request->set_param('page', 1);
+            $products_request->set_param('stock_order', 'in_first');
+            if ($is_guest) {
+                $products_request->set_param('guest', 1);
+            }
+            $category_result = dms_get_products_with_prices($products_request);
+            if (!is_wp_error($category_result)) {
+                $c_prods = array_slice((array) $category_result, 0, $per_category);
+            }
+        }
         $resp[] = array('id' => $c['id'], 'name' => $c['name'], 'products' => $c_prods);
     }
     $payload = array('categories' => $resp);
@@ -1759,6 +1822,14 @@ function dms_ecom_get_linked_categories_for_brand($brand_slug, $brand_taxonomy =
         return array('ids' => array(), 'slugs' => array(), 'categories' => array());
     }
 
+    $brand_term = get_term_by('slug', $brand_slug, $brand_taxonomy);
+    if ($brand_term && !is_wp_error($brand_term) && class_exists('DMS_Catalog_Read_Model')) {
+        $indexed_counts = DMS_Catalog_Read_Model::linked_category_counts($brand_taxonomy, $brand_term->term_id);
+        if (is_array($indexed_counts)) {
+            return dms_ecom_format_linked_categories_from_counts($indexed_counts);
+        }
+    }
+
     $query = class_exists('WP_Query') ? new WP_Query(array(
         'post_type' => 'product',
         'post_status' => 'publish',
@@ -1846,6 +1917,53 @@ function dms_ecom_get_linked_categories_for_brand($brand_slug, $brand_taxonomy =
         $categories[] = $formatted;
     }
 
+    return array('ids' => $ids, 'slugs' => $slugs, 'categories' => $categories);
+}
+}
+
+if (!function_exists('dms_ecom_format_linked_categories_from_counts')) {
+function dms_ecom_format_linked_categories_from_counts($category_counts) {
+    $category_counts = array_filter(array_map('intval', (array) $category_counts), static function ($count) {
+        return $count > 0;
+    });
+    if (empty($category_counts)) {
+        return array('ids' => array(), 'slugs' => array(), 'categories' => array());
+    }
+
+    $terms = array();
+    foreach (array_map('absint', array_keys($category_counts)) as $category_id) {
+        $term = get_term($category_id, 'product_cat');
+        if ($term && !is_wp_error($term)) {
+            $terms[] = $term;
+        }
+    }
+    usort($terms, static function ($a, $b) {
+        $a_order = function_exists('dms_ecom_get_term_meta_value') ? intval(dms_ecom_get_term_meta_value($a->term_id, 'menu_order')) : 0;
+        $b_order = function_exists('dms_ecom_get_term_meta_value') ? intval(dms_ecom_get_term_meta_value($b->term_id, 'menu_order')) : 0;
+        if ($a_order !== $b_order) return $a_order <=> $b_order;
+        return strcasecmp((string) $a->name, (string) $b->name);
+    });
+
+    $ids = array();
+    $slugs = array();
+    $categories = array();
+    foreach ($terms as $term) {
+        if (function_exists('dms_ecom_is_hidden_term_for_app') && dms_ecom_is_hidden_term_for_app($term, 'product_cat')) {
+            continue;
+        }
+        $count = (int) ($category_counts[$term->term_id] ?? 0);
+        if ($count <= 0) {
+            continue;
+        }
+        $formatted = dms_format_category_term($term, $count);
+        if (!is_array($formatted)) {
+            continue;
+        }
+        $formatted['product_count'] = $count;
+        $ids[] = (int) $term->term_id;
+        $slugs[] = (string) $term->slug;
+        $categories[] = $formatted;
+    }
     return array('ids' => $ids, 'slugs' => $slugs, 'categories' => $categories);
 }
 }
@@ -1984,6 +2102,31 @@ function dms_get_brands_base($request) {
     $tax = (function_exists('taxonomy_exists') && taxonomy_exists('product_brand')) ? 'product_brand' : 'product_tag';
     $terms = function_exists('get_terms') ? get_terms(array('taxonomy' => $tax, 'hide_empty' => false, 'number' => 0, 'update_term_meta_cache' => true)) : array();
     if (is_wp_error($terms)) return $terms;
+
+    $brand_term_ids = array_map('absint', wp_list_pluck((array) $terms, 'term_id'));
+    $indexed_brand_counts = class_exists('DMS_Catalog_Read_Model')
+        ? DMS_Catalog_Read_Model::visible_term_counts($tax, $brand_term_ids)
+        : null;
+    $indexed_category_counts = class_exists('DMS_Catalog_Read_Model')
+        ? DMS_Catalog_Read_Model::linked_category_counts_for_brands($tax, $brand_term_ids)
+        : null;
+    if (is_array($indexed_category_counts)) {
+        $linked_category_ids = array();
+        foreach ($indexed_category_counts as $category_counts) {
+            foreach (array_keys((array) $category_counts) as $category_id) {
+                $linked_category_ids[absint($category_id)] = absint($category_id);
+            }
+        }
+        $linked_category_ids = array_values(array_filter($linked_category_ids));
+        if (!empty($linked_category_ids)) {
+            get_terms(array(
+                'taxonomy' => 'product_cat',
+                'include' => $linked_category_ids,
+                'hide_empty' => false,
+                'update_term_meta_cache' => true,
+            ));
+        }
+    }
     
     $attachments = array();
     if (function_exists('dms_ecom_get_term_meta_value') && function_exists('absint')) {
@@ -2011,13 +2154,17 @@ function dms_get_brands_base($request) {
             continue;
         }
 
-        $visible_count = function_exists('dms_ecom_get_visible_term_product_count')
-            ? dms_ecom_get_visible_term_product_count($tax, $t->term_id, false)
-            : intval($t->count);
+        $visible_count = is_array($indexed_brand_counts)
+            ? (int) ($indexed_brand_counts[$t->term_id] ?? 0)
+            : (function_exists('dms_ecom_get_visible_term_product_count')
+                ? dms_ecom_get_visible_term_product_count($tax, $t->term_id, false)
+                : intval($t->count));
 
-        $linked_categories = function_exists('dms_ecom_get_linked_categories_for_brand')
-            ? dms_ecom_get_linked_categories_for_brand($t->slug, $tax)
-            : array('ids' => array(), 'slugs' => array(), 'categories' => array());
+        $linked_categories = is_array($indexed_category_counts)
+            ? dms_ecom_format_linked_categories_from_counts($indexed_category_counts[$t->term_id] ?? array())
+            : (function_exists('dms_ecom_get_linked_categories_for_brand')
+                ? dms_ecom_get_linked_categories_for_brand($t->slug, $tax)
+                : array('ids' => array(), 'slugs' => array(), 'categories' => array()));
 
         $brands[] = array(
             'id' => $t->term_id,
