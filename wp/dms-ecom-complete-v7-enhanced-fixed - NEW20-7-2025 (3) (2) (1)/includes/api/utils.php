@@ -406,6 +406,24 @@ function dms_ecom_partition_new_first($products) {
 }
 }
 
+if (!function_exists('dms_app_order_meta_key')) {
+function dms_app_order_meta_key($brand_term_id = 0) {
+    $brand_term_id = absint($brand_term_id);
+    return $brand_term_id > 0
+        ? '_dms_app_order_brand_' . $brand_term_id
+        : '_dms_app_order_home';
+}
+}
+
+if (!function_exists('dms_app_order_enabled_key')) {
+function dms_app_order_enabled_key($brand_term_id = 0) {
+    $brand_term_id = absint($brand_term_id);
+    return $brand_term_id > 0
+        ? 'dms_app_order_brand_enabled_' . $brand_term_id
+        : 'dms_app_order_home_enabled';
+}
+}
+
 if (!function_exists('dms_ecom_get_app_order_meta_key')) {
 function dms_ecom_get_app_order_meta_key($brand_slug = '') {
     $brand_slug = is_string($brand_slug) ? sanitize_text_field($brand_slug) : '';

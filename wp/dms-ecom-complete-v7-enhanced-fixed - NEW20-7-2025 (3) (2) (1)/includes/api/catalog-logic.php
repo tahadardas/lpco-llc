@@ -521,6 +521,22 @@ function dms_get_products_with_prices($request) {
 }
 }
 
+if (!function_exists('dms_get_products_guest')) {
+/**
+ * Backward-compatible public catalogue endpoint.
+ *
+ * The legacy route has always advertised this callback. Make the guest
+ * context explicit before delegating to the authoritative catalogue path so
+ * public requests cannot inherit an authenticated pricing context.
+ */
+function dms_get_products_guest($request) {
+    if (is_object($request) && method_exists($request, 'set_param')) {
+        $request->set_param('guest', '1');
+    }
+    return dms_get_products_with_prices($request);
+}
+}
+
 if (!function_exists('dms_ecom_is_color_attribute_key')) {
 function dms_ecom_is_color_attribute_key($key) {
     if (!is_string($key) || $key === '') return false;

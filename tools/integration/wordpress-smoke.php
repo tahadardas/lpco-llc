@@ -27,10 +27,28 @@ if ( 200 !== $home->get_status() || ! is_array( $home_data ) || ! array_key_exis
 }
 
 $routes = rest_get_server()->get_routes();
-foreach ( array( '/dms/v1/products-plus', '/dms/v1/categories', '/dms/v1/brands', '/dms/v1/home-by-category' ) as $legacy_route ) {
+foreach ( array( '/dms/v1/products-plus', '/dms/v1/products-guest', '/dms/v1/categories', '/dms/v1/brands', '/dms/v1/home-by-category' ) as $legacy_route ) {
 	if ( ! isset( $routes[ $legacy_route ] ) ) {
 		lpco_integration_fail( 'Missing V1 route ' . $legacy_route . '.' );
 	}
+}
+
+$guest_products_request = new WP_REST_Request( 'GET', '/dms/v1/products-guest' );
+$guest_products_request->set_param( 'guest', 1 );
+$guest_products_request->set_param( 'per_page', 1 );
+$guest_products      = rest_do_request( $guest_products_request );
+$guest_products_data = $guest_products->get_data();
+if ( 200 !== $guest_products->get_status() || ! is_array( $guest_products_data ) ) {
+	lpco_integration_fail( 'V1 products-guest callback contract.' );
+}
+
+$legacy_home_request = new WP_REST_Request( 'GET', '/dms/v1/home-by-category' );
+$legacy_home_request->set_param( 'guest', 1 );
+$legacy_home_request->set_param( 'per_category', 1 );
+$legacy_home      = rest_do_request( $legacy_home_request );
+$legacy_home_data = $legacy_home->get_data();
+if ( 200 !== $legacy_home->get_status() || ! is_array( $legacy_home_data ) ) {
+	lpco_integration_fail( 'V1 home-by-category callback contract.' );
 }
 
 global $wpdb;
