@@ -580,6 +580,12 @@ class OrderRepository {
         );
       }
 
+      if (_isRetryableIdempotencyResponse(e)) {
+        throw const SyncRetryableException(
+          'طلب إنشاء الطلب قيد المعالجة، ستتم إعادة المحاولة تلقائياً.',
+        );
+      }
+
       if (_isTerminalOrderError(e)) {
         throw SyncTerminalException(
           ApiContract.extractErrorMessage(e.response?.data),
@@ -1314,6 +1320,13 @@ class OrderRepository {
       return false;
     }
 
+    final code = _extractErrorCode(error.response?.data).toLowerCase();
+    if (code == 'stale_price' ||
+        code == 'price_changed' ||
+        code == 'pricing_context_changed') {
+      return true;
+    }
+
     final message = ApiContract.extractErrorMessage(
       error.response?.data,
     ).toLowerCase();
@@ -1323,6 +1336,15 @@ class OrderRepository {
         message.contains('stale') ||
         message.contains('مخزون') ||
         message.contains('سعر');
+  }
+
+  bool _isRetryableIdempotencyResponse(DioException error) {
+    if ((error.response?.statusCode ?? 0) != 409) {
+      return false;
+    }
+    final code = _extractErrorCode(error.response?.data).toLowerCase();
+    return code == 'order_request_in_progress' ||
+        code == 'idempotency_in_progress';
   }
 
   bool _isTerminalOrderError(DioException error) {

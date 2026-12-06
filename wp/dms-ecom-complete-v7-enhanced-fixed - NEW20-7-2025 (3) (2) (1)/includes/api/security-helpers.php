@@ -173,16 +173,50 @@ function lpco_dms_guest_cache_set($key, $value, $ttl = 300) {
 
 if (!function_exists('lpco_dms_auth_cache_key')) {
 function lpco_dms_auth_cache_key($prefix, $request, $user_id, $group, $currency) {
+    $context_hash = substr(hash('sha256', (string) $group . '|' . strtolower((string) $currency)), 0, 24);
     $scope = sprintf(
-        'user_%d_%s_%s',
+        'user_%d_ctx_%s',
         absint($user_id),
-        sanitize_key((string) $group),
-        sanitize_key((string) $currency)
+        $context_hash
     );
 
     return lpco_dms_build_api_cache_key($prefix, $request, $scope, 'catalog');
 }
 }
+
+if (!function_exists('dms_send_private_cache_headers')) {
+function dms_send_private_cache_headers() {
+    if (headers_sent()) return;
+    header('Content-Type: application/json; charset=UTF-8');
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: private, no-store, no-cache, max-age=0, must-revalidate');
+    header('Pragma: no-cache');
+    header('Vary: Authorization, X-Device-Token', false);
+}
+}
+
+// Apply fail-safe HTTP cache isolation to every authenticated DMS response.
+add_filter('rest_post_dispatch', function($response, $server, $request) {
+    if (!($request instanceof WP_REST_Request)) {
+        return $response;
+    }
+    $route = (string) $request->get_route();
+    if (strpos($route, '/dms/v1') !== 0) {
+        return $response;
+    }
+    $authorization = trim((string) $request->get_header('Authorization'));
+    $authenticated = $authorization !== '' || (function_exists('get_current_user_id') && get_current_user_id() > 0);
+    if (!$authenticated) {
+        return $response;
+    }
+
+    if ($response instanceof WP_HTTP_Response) {
+        $response->header('Cache-Control', 'private, no-store, no-cache, max-age=0, must-revalidate');
+        $response->header('Pragma', 'no-cache');
+        $response->header('Vary', 'Authorization, X-Device-Token');
+    }
+    return $response;
+}, 99, 3);
 
 if (!function_exists('lpco_dms_auth_cache_get')) {
 function lpco_dms_auth_cache_get($key) {

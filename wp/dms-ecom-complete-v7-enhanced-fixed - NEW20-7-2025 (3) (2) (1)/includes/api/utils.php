@@ -9,6 +9,22 @@ if (!defined('ABSPATH')) {
 }
 
 /**
+ * Prevent browsers and shared proxies from storing authenticated responses.
+ */
+if (!function_exists('dms_send_private_cache_headers')) {
+    function dms_send_private_cache_headers() {
+        if (headers_sent()) {
+            return;
+        }
+        header('Content-Type: application/json; charset=UTF-8');
+        header('X-Content-Type-Options: nosniff');
+        header('Cache-Control: private, no-store, no-cache, max-age=0, must-revalidate');
+        header('Pragma: no-cache');
+        header('Vary: Authorization, X-Device-Token', false);
+    }
+}
+
+/**
  * Send public cache headers + ETag for safe catalog endpoints.
  */
 if (!function_exists('dms_send_cache_headers')) {

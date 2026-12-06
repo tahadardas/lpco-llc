@@ -360,19 +360,25 @@ function dms_ecom_get_bulk_post_meta($post_ids, $meta_keys) {
 if (!function_exists('dms_ecom_get_request_user_context')) {
 function dms_ecom_get_request_user_context($request, $is_guest) {
     $current_user_id = $is_guest ? 0 : (function_exists('get_current_user_id') ? get_current_user_id() : 0);
-    $requested_group = is_object($request) && method_exists($request, 'get_param') ? $request->get_param('user_group') : null;
-    $requested_currency = is_object($request) && method_exists($request, 'get_param') ? $request->get_param('currency') : null;
-    if ($is_guest) {
-        list($default_group, $default_currency) = function_exists('dms_ecom_guest_defaults') ? dms_ecom_guest_defaults() : array('default', 'syp');
-        $current_group = $requested_group ? (function_exists('sanitize_text_field') ? sanitize_text_field($requested_group) : $requested_group) : $default_group;
-        $current_currency = $requested_currency ? (function_exists('sanitize_text_field') ? sanitize_text_field($requested_currency) : $requested_currency) : $default_currency;
+    // Request query parameters are never allowed to select an authenticated
+    // customer's price group or currency. They remain accepted by the route
+    // for backward compatibility but are intentionally ignored here.
+    $context = class_exists('DMS_Pricing_Service')
+        ? DMS_Pricing_Service::get_user_context($current_user_id, $is_guest)
+        : null;
+    if (is_array($context)) {
+        $current_group = $context['group'];
+        $current_currency = $context['currency'];
+    } elseif ($is_guest) {
+        list($current_group, $current_currency) = function_exists('dms_ecom_guest_defaults')
+            ? dms_ecom_guest_defaults()
+            : array('default', 'syp');
     } else {
-        $all_user_meta = ($current_user_id && function_exists('get_user_meta')) ? get_user_meta($current_user_id) : array();
-        $current_group = $requested_group ? (function_exists('sanitize_text_field') ? sanitize_text_field($requested_group) : $requested_group) : (isset($all_user_meta['dms_user_group'][0]) ? (string) $all_user_meta['dms_user_group'][0] : '');
-        $current_currency = $requested_currency ? (function_exists('sanitize_text_field') ? sanitize_text_field($requested_currency) : $requested_currency) : (isset($all_user_meta['dms_user_currency'][0]) ? (string) $all_user_meta['dms_user_currency'][0] : 'syp');
+        $current_group = (string) get_user_meta($current_user_id, 'dms_user_group', true);
+        $current_currency = strtolower((string) get_user_meta($current_user_id, 'dms_user_currency', true));
     }
     if ($current_group === '') $current_group = 'default';
-    if ($current_currency === '') $current_currency = 'syp';
+    if (!in_array($current_currency, array('syp', 'usd'), true)) $current_currency = 'syp';
     return array($current_user_id, $current_group, $current_currency);
 }
 }
@@ -1794,7 +1800,13 @@ function dms_get_categories_guest($request) {
 if (!function_exists('dms_get_categories_auth')) {
 function dms_get_categories_auth($request) {
     $cats = dms_get_categories_base($request);
-    if (!is_wp_error($cats) && function_exists('dms_send_cache_headers') && function_exists('wp_json_encode')) dms_send_cache_headers('categories_auth_' . md5(wp_json_encode($cats)));
+    if (!is_wp_error($cats)) {
+        if (function_exists('lpco_dms_is_guest_request') && lpco_dms_is_guest_request($request) && function_exists('dms_send_cache_headers') && function_exists('wp_json_encode')) {
+            dms_send_cache_headers('categories_guest_' . md5(wp_json_encode($cats)));
+        } elseif (function_exists('dms_send_private_cache_headers')) {
+            dms_send_private_cache_headers();
+        }
+    }
     return $cats;
 }
 }
@@ -1806,7 +1818,8 @@ function dms_home_by_category($request) {
     list($uid, $grp, $cur) = dms_ecom_get_request_user_context($request, $is_guest);
     $ckey = $is_guest ? (function_exists('lpco_dms_guest_cache_key') ? lpco_dms_guest_cache_key('home_by_category', $request) : '') : (function_exists('lpco_dms_auth_cache_key') ? lpco_dms_auth_cache_key('home_by_category', $request, $uid, $grp, $cur) : '');
     if ($ckey && function_exists('lpco_dms_guest_cache_get') && ($cached = ($is_guest ? lpco_dms_guest_cache_get($ckey) : (function_exists('lpco_dms_auth_cache_get') ? lpco_dms_auth_cache_get($ckey) : false))) !== false) {
-        if (function_exists('dms_send_cache_headers') && function_exists('wp_json_encode')) dms_send_cache_headers('home_by_category_' . md5(wp_json_encode($cached)));
+        if ($is_guest && function_exists('dms_send_cache_headers') && function_exists('wp_json_encode')) dms_send_cache_headers('home_by_category_guest_' . md5(wp_json_encode($cached)));
+        elseif (!$is_guest && function_exists('dms_send_private_cache_headers')) dms_send_private_cache_headers();
         return $cached;
     }
     $cats = dms_get_categories_base($request);
@@ -1843,7 +1856,8 @@ function dms_home_by_category($request) {
     if (!$force_refresh && $ckey && function_exists('lpco_dms_guest_cache_set')) {
         if ($is_guest) lpco_dms_guest_cache_set($ckey, $payload); elseif (function_exists('lpco_dms_auth_cache_set')) lpco_dms_auth_cache_set($ckey, $payload);
     }
-    if (function_exists('dms_send_cache_headers') && function_exists('wp_json_encode')) dms_send_cache_headers('home_by_category_' . md5(wp_json_encode($payload)));
+    if ($is_guest && function_exists('dms_send_cache_headers') && function_exists('wp_json_encode')) dms_send_cache_headers('home_by_category_guest_' . md5(wp_json_encode($payload)));
+    elseif (!$is_guest && function_exists('dms_send_private_cache_headers')) dms_send_private_cache_headers();
     return $payload;
 }
 }
@@ -2326,7 +2340,13 @@ function dms_get_brands_guest($request) {
 if (!function_exists('dms_get_brands_auth')) {
 function dms_get_brands_auth($request) {
     $brands = dms_get_brands_base($request);
-    if (!is_wp_error($brands) && function_exists('dms_send_cache_headers') && function_exists('wp_json_encode')) dms_send_cache_headers('brands_auth_' . md5(wp_json_encode($brands)));
+    if (!is_wp_error($brands)) {
+        if (function_exists('lpco_dms_is_guest_request') && lpco_dms_is_guest_request($request) && function_exists('dms_send_cache_headers') && function_exists('wp_json_encode')) {
+            dms_send_cache_headers('brands_guest_' . md5(wp_json_encode($brands)));
+        } elseif (function_exists('dms_send_private_cache_headers')) {
+            dms_send_private_cache_headers();
+        }
+    }
     return $brands;
 }
 }

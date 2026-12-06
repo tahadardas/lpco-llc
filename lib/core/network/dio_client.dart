@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 
 import 'package:lpco_llc/core/config/app_config.dart';
 import 'package:lpco_llc/core/network/api_contract.dart';
+import 'package:lpco_llc/core/session/network_session_context.dart';
 import 'package:lpco_llc/core/storage/storage_service.dart';
 
 class DioClient {
@@ -21,6 +22,9 @@ class DioClient {
   late Dio dio;
   late CacheOptions cacheOptions;
   final StorageService _storageService = StorageService();
+  final NetworkSessionContext _sessionContext = NetworkSessionContext.instance;
+  CancelToken _sessionCancelToken = CancelToken();
+  bool _initialized = false;
 
   // In-flight request tracking for deduplication
   final Map<String, Completer<Response<dynamic>>> _inFlightRequests = {};
@@ -29,6 +33,23 @@ class DioClient {
 
   /// Call this when the app initializes
   Future<void> init() async {
+    if (_initialized) return;
+
+    final storedToken = (await _storageService.getToken() ?? '').trim();
+    final storedUser = await _storageService.getUser();
+    if (storedToken.isNotEmpty && storedUser != null && !storedUser.isGuest) {
+      final userId = storedUser.id;
+      final scope = userId != null && userId > 0
+          ? 'user_$userId'
+          : 'user_${storedUser.username.trim()}';
+      _sessionContext.activateAuthenticated(
+        token: storedToken,
+        userScope: scope,
+      );
+    } else {
+      _sessionContext.activateGuest();
+    }
+
     String? path;
     if (!kIsWeb) {
       // Use ApplicationSupportDirectory instead of TemporaryDirectory for persistent cache
@@ -46,25 +67,74 @@ class DioClient {
       ), // Increased from 2h to 12h for better offline resilience
       priority: CachePriority.normal,
       cipher: null,
-      keyBuilder: CacheOptions.defaultCacheKeyBuilder,
+      keyBuilder: (request) {
+        final scope = request.extra['session_scope']?.toString() ?? 'public';
+        return '$scope:${CacheOptions.defaultCacheKeyBuilder(request)}';
+      },
       allowPostMethod: false,
     );
 
     dio = Dio(
       BaseOptions(
         baseUrl: AppConfig.wpApiBase,
-        connectTimeout: const Duration(seconds: 25),
-        receiveTimeout: const Duration(seconds: 25),
-        sendTimeout: const Duration(seconds: 25),
-        headers: {
-          'Accept': 'application/json',
-          'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
+        connectTimeout: const Duration(seconds: 8),
+        receiveTimeout: const Duration(seconds: 15),
+        sendTimeout: const Duration(seconds: 15),
+        headers: {'Accept': 'application/json', 'User-Agent': _appUserAgent()},
+      ),
+    );
+
+    _sessionContext.changes.listen(_handleSessionChanged);
+
+    // 0. Session interceptor. It must run before deduplication and cache so
+    // both layers receive the authenticated scope.
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) async {
+          final session = _sessionContext.snapshot;
+          final skipAuth = options.extra['skipAuth'] == true;
+          options.extra['session_generation'] = session.generation;
+          options.extra['session_scope'] = skipAuth
+              ? 'public'
+              : session.requestScope;
+          options.cancelToken ??= _sessionCancelToken;
+
+          if (!skipAuth && session.token.isNotEmpty) {
+            options.headers['Authorization'] = 'Bearer ${session.token}';
+            _disablePrivateDiskCache(options);
+          } else {
+            options.headers.remove('Authorization');
+          }
+
+          final skipDeviceToken = options.extra['skipDeviceToken'] == true;
+          final includeDeviceToken =
+              options.extra['includeDeviceToken'] == true;
+          if (!skipDeviceToken && includeDeviceToken) {
+            final deviceToken = await _sessionContext.getDeviceToken(
+              _storageService.getDeviceToken,
+            );
+            if (deviceToken != null && deviceToken.isNotEmpty) {
+              options.headers['X-Device-Token'] = deviceToken;
+            }
+          }
+          handler.next(options);
+        },
+        onResponse: (response, handler) {
+          if (!_belongsToActiveSession(response.requestOptions)) {
+            return handler.reject(_staleSessionError(response.requestOptions));
+          }
+          handler.next(response);
+        },
+        onError: (error, handler) {
+          if (!_belongsToActiveSession(error.requestOptions)) {
+            return handler.reject(_staleSessionError(error.requestOptions));
+          }
+          handler.next(error);
         },
       ),
     );
 
-    // 0. Logging Interceptor (First to capture all changes)
+    // 1. Logging Interceptor.
     if (kDebugMode) {
       dio.interceptors.add(
         LogInterceptor(
@@ -77,7 +147,7 @@ class DioClient {
       );
     }
 
-    // 1. In-flight Deduplication Interceptor
+    // 2. In-flight deduplication interceptor.
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
@@ -101,7 +171,10 @@ class DioClient {
               );
               return handler.resolve(replayed);
             } catch (e) {
-              // If the original request failed, let this one proceed as a new attempt
+              if (!_belongsToActiveSession(options)) {
+                return handler.reject(_staleSessionError(options));
+              }
+              // If the original request failed, let this one proceed as a new attempt.
               _inFlightRequests.remove(key);
             }
           }
@@ -134,33 +207,12 @@ class DioClient {
       ),
     );
 
-    // 2. Cache Interceptor
+    // 3. Cache interceptor.
     dio.interceptors.add(DioCacheInterceptor(options: cacheOptions));
 
-    // 3. Auth & Retry Interceptor
+    // 4. Retry interceptor. Authentication was already attached from memory.
     dio.interceptors.add(
       InterceptorsWrapper(
-        onRequest: (options, handler) async {
-          final token = await _storageService.getToken();
-          final deviceToken = await _storageService.getDeviceToken();
-
-          final skipAuth = options.extra['skipAuth'] == true;
-          if (!skipAuth && token != null && token.isNotEmpty) {
-            options.headers['Authorization'] = 'Bearer $token';
-          }
-
-          final skipDeviceToken = options.extra['skipDeviceToken'] == true;
-          final includeDeviceToken =
-              options.extra['includeDeviceToken'] == true;
-          if (!skipDeviceToken &&
-              includeDeviceToken &&
-              deviceToken != null &&
-              deviceToken.isNotEmpty) {
-            options.headers['X-Device-Token'] = deviceToken;
-          }
-
-          handler.next(options);
-        },
         onError: (error, handler) async {
           if (!_shouldRetry(error)) {
             return handler.next(error);
@@ -175,6 +227,10 @@ class DioClient {
           final delay = _retryDelays[attempt - 1];
           await Future<void>.delayed(delay);
 
+          if (!_belongsToActiveSession(error.requestOptions)) {
+            return handler.next(_staleSessionError(error.requestOptions));
+          }
+
           error.requestOptions.extra['retry_attempt'] = attempt;
 
           try {
@@ -186,10 +242,12 @@ class DioClient {
         },
       ),
     );
+    _initialized = true;
   }
 
   String _inFlightKey(RequestOptions options) {
-    return '${options.method}:${options.uri}:${options.data}:${options.queryParameters}';
+    final scope = options.extra['session_scope']?.toString() ?? 'public';
+    return '$scope:${options.method}:${options.uri}';
   }
 
   void _resolveInFlightResponse(
@@ -299,6 +357,19 @@ class DioClient {
   bool _shouldRetry(DioException error) {
     if (error.type == DioExceptionType.cancel) return false;
 
+    final method = error.requestOptions.method.toUpperCase();
+    final safeMethod = method == 'GET' || method == 'HEAD';
+    final explicitlyIdempotent =
+        error.requestOptions.extra['allowIdempotentRetry'] == true &&
+        (error.requestOptions.headers['X-Idempotency-Key']
+                ?.toString()
+                .trim()
+                .isNotEmpty ??
+            false);
+    if (!safeMethod && !explicitlyIdempotent) {
+      return false;
+    }
+
     final statusCode = error.response?.statusCode ?? 0;
     if (statusCode >= 400 && statusCode < 500) {
       return statusCode == 408 || statusCode == 429;
@@ -330,6 +401,51 @@ class DioClient {
         debugPrint('[DIO_CLIENT] Failed to clear HTTP cache: $e');
       }
     }
+  }
+
+  void _handleSessionChanged(NetworkSessionSnapshot snapshot) {
+    if (!_sessionCancelToken.isCancelled) {
+      _sessionCancelToken.cancel('LPCO session changed');
+    }
+    _sessionCancelToken = CancelToken();
+    final error = DioException(
+      requestOptions: RequestOptions(path: ''),
+      type: DioExceptionType.cancel,
+      message: 'LPCO session changed',
+    );
+    for (final completer in _inFlightRequests.values) {
+      if (!completer.isCompleted) {
+        completer.completeError(error);
+      }
+    }
+    _inFlightRequests.clear();
+    unawaited(clearHttpCache());
+  }
+
+  bool _belongsToActiveSession(RequestOptions options) {
+    final requestGeneration = options.extra['session_generation'] as int?;
+    return requestGeneration == null ||
+        requestGeneration == _sessionContext.snapshot.generation;
+  }
+
+  DioException _staleSessionError(RequestOptions options) {
+    return DioException(
+      requestOptions: options,
+      type: DioExceptionType.cancel,
+      message: 'Response discarded because the LPCO session changed.',
+    );
+  }
+
+  void _disablePrivateDiskCache(RequestOptions options) {
+    final requestCache = CacheOptions.fromExtra(options) ?? cacheOptions;
+    options.extra.addAll(
+      requestCache.copyWith(policy: CachePolicy.noCache).toExtra(),
+    );
+  }
+
+  String _appUserAgent() {
+    final platform = kIsWeb ? 'Web' : defaultTargetPlatform.name;
+    return 'LPCO-LLC/Flutter ($platform)';
   }
 
   Options buildNoCacheOptions({

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:lpco_llc/core/session/network_session_context.dart';
 import 'package:lpco_llc/core/storage/storage_service.dart';
 import 'package:lpco_llc/features/auth/data/models/user_model.dart';
 
@@ -81,7 +82,6 @@ class SessionSnapshot {
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
-      'token': token,
       'user_scope': userScope,
       'is_guest': isGuest,
       'last_authenticated_at': lastAuthenticatedAt?.toUtc().toIso8601String(),
@@ -135,9 +135,13 @@ class SessionManager {
   static Future<void>? _networkExpiration;
 
   final SessionStorage _storage;
+  final NetworkSessionContext _networkContext;
 
-  SessionManager({SessionStorage? storage})
-    : _storage = storage ?? StorageServiceSessionStorage();
+  SessionManager({
+    SessionStorage? storage,
+    NetworkSessionContext? networkContext,
+  }) : _storage = storage ?? StorageServiceSessionStorage(),
+       _networkContext = networkContext ?? NetworkSessionContext.instance;
 
   Stream<SessionExpiredEvent> get expiredEvents =>
       _sessionExpiredController.stream;
@@ -179,6 +183,10 @@ class SessionManager {
     );
 
     await _storage.saveSessionMetadata(snapshot.toJson());
+    _networkContext.activateAuthenticated(
+      token: token,
+      userScope: snapshot.userScope,
+    );
   }
 
   Future<void> persistGuestSession(UserModel guestUser) async {
@@ -194,6 +202,7 @@ class SessionManager {
     );
 
     await _storage.saveSessionMetadata(snapshot.toJson());
+    _networkContext.activateGuest();
   }
 
   Future<SessionRestoreResult?> restore({
@@ -214,7 +223,12 @@ class SessionManager {
           token: await _storage.getToken() ?? '',
         );
 
+    // Rewrite legacy metadata once so JWTs previously duplicated in Hive are
+    // removed. The token remains available only through secure storage.
+    await _storage.saveSessionMetadata(snapshot.toJson());
+
     if (storedUser.isGuest) {
+      _networkContext.activateGuest();
       return SessionRestoreResult(
         user: storedUser,
         snapshot: snapshot,
@@ -223,8 +237,14 @@ class SessionManager {
     }
 
     if (snapshot.token.isEmpty) {
+      _networkContext.clear();
       return null;
     }
+
+    _networkContext.activateAuthenticated(
+      token: snapshot.token,
+      userScope: snapshot.userScope,
+    );
 
     final userId = storedUser.id;
     final shouldAttemptValidation =
@@ -274,6 +294,7 @@ class SessionManager {
   }
 
   Future<void> clear() async {
+    _networkContext.clear();
     await _storage.clearAuth();
     await _storage.clearSessionMetadata();
   }

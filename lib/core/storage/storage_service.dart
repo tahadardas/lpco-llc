@@ -3,6 +3,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
 
+import 'package:lpco_llc/core/session/network_session_context.dart';
 import 'package:lpco_llc/features/auth/data/models/user_model.dart';
 
 class StorageService {
@@ -186,6 +187,7 @@ class StorageService {
 
   Future<void> saveDeviceToken(String token) async {
     await secureStorage.write(key: _deviceTokenKey, value: token);
+    NetworkSessionContext.instance.updateDeviceToken(token);
   }
 
   Future<String?> getDeviceToken() async {
@@ -194,6 +196,7 @@ class StorageService {
 
   Future<void> deleteDeviceToken() async {
     await secureStorage.delete(key: _deviceTokenKey);
+    NetworkSessionContext.instance.updateDeviceToken(null);
   }
 
   Future<void> clearUserScopedData(String userScope) async {

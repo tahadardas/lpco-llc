@@ -44,8 +44,22 @@ function dms_manual_jwt_validate($token) {
         return new WP_Error('jwt_auth_invalid_token', 'رمز الدخول غير صالح', array('status' => 403));
     }
     
-    if (isset($payload->exp) && time() >= $payload->exp) {
+    $now = time();
+    if (!isset($payload->exp) || !is_numeric($payload->exp) || $now >= intval($payload->exp)) {
         return new WP_Error('jwt_auth_invalid_token', 'انتهت صلاحية الرمز', array('status' => 403));
+    }
+    if (!isset($payload->iat) || !is_numeric($payload->iat) || intval($payload->iat) > ($now + 300)) {
+        return new WP_Error('jwt_auth_invalid_token', 'تاريخ إصدار رمز الدخول غير صالح', array('status' => 403));
+    }
+    if (isset($payload->nbf) && (!is_numeric($payload->nbf) || intval($payload->nbf) > ($now + 300))) {
+        return new WP_Error('jwt_auth_invalid_token', 'رمز الدخول غير فعال بعد', array('status' => 403));
+    }
+    if (isset($payload->iss) && function_exists('get_bloginfo')) {
+        $expected_issuer = untrailingslashit((string) get_bloginfo('url'));
+        $actual_issuer = untrailingslashit((string) $payload->iss);
+        if ($expected_issuer !== '' && !hash_equals($expected_issuer, $actual_issuer)) {
+            return new WP_Error('jwt_auth_invalid_token', 'مصدر رمز الدخول غير صالح', array('status' => 403));
+        }
     }
     
     $user_id = null;
@@ -71,19 +85,16 @@ function dms_validate_jwt_request($request = null) {
         return new WP_Error('jwt_plugin_missing', 'Auth helpers missing', array('status' => 500));
     }
     
-    $auth_header = dms_get_auth_header();
+    $auth_header = dms_get_auth_header($request);
     if (empty($auth_header)) {
         return new WP_Error('jwt_missing_token', 'الرجاء إرسال رمز الدخول (Authorization: Bearer <token>)', array('status' => 401));
     }
     
     $token = preg_replace('/^Bearer\\s+/i', '', $auth_header);
-    $validation = null;
-    
-    if (function_exists('jwt_auth_validate_token')) {
-        $validation = jwt_auth_validate_token($token);
-    } else {
-        $validation = dms_manual_jwt_validate($token);
-    }
+    // Validate locally even when the JWT plugin exposes its own helper. This
+    // guarantees a verified user id and prevents a truthy plugin response from
+    // bypassing user binding or revocation checks.
+    $validation = dms_manual_jwt_validate($token);
     
     if (is_wp_error($validation)) {
         $message = $validation->get_error_message();
@@ -116,16 +127,22 @@ function dms_validate_jwt_request($request = null) {
             if (count($token_parts) === 3) {
                 $payload_raw = function_exists('dms_base64url_decode') ? dms_base64url_decode($token_parts[1]) : base64_decode($token_parts[1]);
                 $payload_data = json_decode($payload_raw);
-                if ($payload_data && isset($payload_data->iat) && intval($payload_data->iat) < $not_before) {
+                if (!$payload_data || !isset($payload_data->iat) || intval($payload_data->iat) < $not_before) {
                     return new WP_Error('jwt_token_revoked', 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً.', array('status' => 401));
                 }
+            } else {
+                return new WP_Error('jwt_auth_invalid_token', 'رمز الدخول غير صالح، يرجى تسجيل الدخول مجدداً', array('status' => 401));
             }
         }
 
         wp_set_current_user($validated_user_id);
+        if (get_current_user_id() !== $validated_user_id) {
+            return new WP_Error('jwt_user_binding_failed', 'تعذر ربط جلسة الدخول بالحساب.', array('status' => 401));
+        }
+        return true;
     }
-    
-    return true;
+
+    return new WP_Error('jwt_user_not_found', 'تعذر تحديد الحساب المرتبط برمز الدخول.', array('status' => 401));
 }
 
 /**

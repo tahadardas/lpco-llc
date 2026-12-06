@@ -50,6 +50,11 @@ if (!in_array('woocommerce/woocommerce.php', apply_filters('active_plugins', get
 
 define('DMS_ECOM_PATH', plugin_dir_path(__FILE__));
 
+// Domain services used by both REST catalogue and order endpoints.
+require_once DMS_ECOM_PATH . 'includes/modules/pricing/class-dms-pricing-service.php';
+require_once DMS_ECOM_PATH . 'includes/modules/orders/class-dms-order-idempotency-store.php';
+require_once DMS_ECOM_PATH . 'includes/modules/orders/class-dms-order-service.php';
+
 // JWT secret must be configured in wp-config.php (fail closed, no local fallback secret).
 if (!defined('JWT_AUTH_SECRET_KEY') || trim((string) JWT_AUTH_SECRET_KEY) === '') {
     add_action('admin_notices', function () {

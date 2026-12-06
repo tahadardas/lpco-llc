@@ -1,0 +1,83 @@
+# LPCO engineering hardening — implementation state
+
+Last updated: 2026-12-06
+
+## Active phase
+
+Phase 1 — critical trust boundaries and order integrity (implemented and locally verified).
+
+Current work order:
+
+1. Make prices, price groups, currencies, units, availability, and totals server-authoritative.
+2. Make order idempotency atomic and scoped to the authenticated customer.
+3. Harden authentication/session handling without changing the configured ten-year JWT lifetime.
+4. Isolate authenticated caches by user/pricing context.
+5. Continue through API, data, performance, Flutter, integration, and release phases after committing the verified critical path locally.
+
+## Confirmed findings
+
+- The existing order endpoint accepts client-provided `unit_price`, `currency`, unit metadata, and pricing-group metadata when creating WooCommerce orders.
+- Product validation currently skips invalid lines instead of rejecting the whole order.
+- The current idempotency lookup is a read-before-create query and is not atomic under concurrent requests.
+- Authenticated catalogue requests currently allow request parameters to override the stored user price group and currency.
+- The Flutter client already uses stable unit concepts (`piece` and `package`) and sends an idempotency key, so the server contract can be hardened while retaining backward compatibility.
+- The repository did not contain Git metadata locally. A local branch named `feature/lpco-engineering-performance-hardening` was anchored to `origin/agent/apple-review-compliance` without overwriting the working tree.
+
+## Decisions
+
+- Treat authenticated WordPress user metadata as the only authority for price group and currency.
+- Treat all client prices and totals as advisory snapshots used only to detect stale carts.
+- Preflight every order line before creating a WooCommerce order; a single invalid line rejects the request.
+- Keep existing response fields and add structured error details for stale prices or invalid units.
+- Preserve existing features and local service-centre work; no production deployment, GitHub push, dependency update, or destructive migration is authorized.
+
+## Phase 1 implementation
+
+- Added one server-authoritative pricing service for price groups, currencies, piece/package units, quantity, availability, stock, and totals.
+- Added atomic, customer-scoped order idempotency with payload fingerprints, completed-order recovery, conflict handling, and stale-lock recovery.
+- Preserved the public order callback and response compatibility while rejecting incomplete orders instead of silently skipping invalid lines.
+- Hardened local HS256 JWT verification, temporal claims, optional issuer validation, user binding, and token revocation without changing the configured ten-year nominal lifetime.
+- Ignored authenticated catalogue price-context overrides supplied by the request and retained stored customer context as the authority.
+- Scoped authenticated in-process caches by user and price context and forced private/no-store response headers.
+- Added an in-memory Flutter network-session context; request de-duplication, caches, and pending work can no longer cross a session boundary.
+- Removed the duplicate plaintext JWT copy from Hive metadata while keeping secure-storage compatibility and migrating legacy metadata on restore.
+- Disabled authenticated HTTP disk caching, restricted automatic retries to safe/idempotent requests, and retained offline user-scoped catalogue storage.
+- Added structured stale-price and order-in-progress handling to queued Flutter orders.
+
+## Local tool constraints
+
+- Flutter 3.44.9 and Dart 3.12.2 are available.
+- PHP is available through XAMPP with `php.exe -n`; the installed `php.ini` has invalid root-relative extension paths, so verification intentionally bypasses it.
+- Composer, WP-CLI, and Semgrep executables are not currently available on this workstation.
+- WordPress runtime/database performance measurements cannot be claimed until a WordPress test environment or WP-CLI access is available.
+
+## Files changed in the hardening program
+
+- `docs/engineering/IMPLEMENTATION_STATE.md` — persistent implementation journal.
+- `wp/.../includes/modules/pricing/class-dms-pricing-service.php` — server-authoritative pricing and order-line validation.
+- `wp/.../includes/modules/orders/class-dms-order-idempotency-store.php` — atomic request reservation and recovery.
+- `wp/.../includes/modules/orders/class-dms-order-service.php` — validated order creation orchestration.
+- DMS bootstrap/API files — module loading, JWT validation, cache isolation, private response headers, and authenticated catalogue context.
+- `lib/core/session/network_session_context.dart` plus session/storage/network files — credential isolation and secure token persistence.
+- Flutter order repository and focused PHP/Flutter tests — structured conflict handling and regression coverage.
+- Apple-review branch files were reconciled into the working tree while preserving local service-centre changes; unrelated files remain unstaged.
+
+## Verification log
+
+- WordPress project triage: completed; DMS classified as a WordPress plugin.
+- Static source inspection of order creation, catalogue pricing, Flutter order payloads, and unit resolution: completed.
+- PHP syntax checks: passed for the new modules, modified API files, and new CLI regression tests using PHP 8.2 with `-n`.
+- Isolated PHP regression suites: pricing, atomic idempotency, JWT hardening, and authenticated cache isolation passed.
+- Existing password-management PHP suite: all 15 scenarios passed.
+- Focused Dart static analysis for the modified network/session/order files: no issues.
+- Flutter session tests: 10 passed.
+- Flutter account-deletion service tests: 2 passed.
+- Flutter order data/model/service tests: 20 passed.
+- Full WordPress/WooCommerce integration and real database load measurements remain pending because no disposable WordPress staging runtime or WP-CLI connection is available locally.
+- No dependency versions were changed by the hardening work.
+
+## Last repository baseline
+
+- Local branch base: `7866d85578a6d7ca02409ff38f274733706f092a`
+- Base branch: `origin/agent/apple-review-compliance`
+- No hardening commit or remote push has been created yet.
