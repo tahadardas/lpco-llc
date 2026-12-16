@@ -42,6 +42,7 @@ if ($first_user === $other_group) $failures[] = 'Different raw price groups coll
 if ($first_user === $other_currency) $failures[] = 'Different currencies shared one cache key.';
 if ($first_user === $guest) $failures[] = 'Guest and authenticated cache keys collided.';
 if (strpos($first_user, 'user_10_ctx_') === false) $failures[] = 'Authenticated cache key is missing the user scope.';
+if (strpos($first_user, '_s2_') === false) $failures[] = 'Cache key is missing the response-schema namespace.';
 
 if (!empty($failures)) {
     foreach ($failures as $failure) fwrite(STDERR, "FAIL: {$failure}\n");

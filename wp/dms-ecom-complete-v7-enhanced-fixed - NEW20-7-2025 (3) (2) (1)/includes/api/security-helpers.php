@@ -3,6 +3,12 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+if (!defined('LPCO_DMS_API_RESPONSE_SCHEMA_VERSION')) {
+    // Code-level cache namespace. Increment when a response contract is
+    // narrowed so entries created by older code can never be served again.
+    define('LPCO_DMS_API_RESPONSE_SCHEMA_VERSION', 2);
+}
+
 /**
  * Check if the current request is a guest request.
  */
@@ -158,8 +164,9 @@ function lpco_dms_build_api_cache_key($prefix, $request, $scope = 'guest', $buck
     $scope = sanitize_key((string) $scope);
 
     return sprintf(
-        'lpco_dms_%s_v%d_%s_%s',
+        'lpco_dms_%s_s%d_v%d_%s_%s',
         $bucket,
+        LPCO_DMS_API_RESPONSE_SCHEMA_VERSION,
         lpco_dms_api_cache_version($bucket),
         sanitize_key((string) $prefix),
         $scope . '_' . md5(wp_json_encode($params))

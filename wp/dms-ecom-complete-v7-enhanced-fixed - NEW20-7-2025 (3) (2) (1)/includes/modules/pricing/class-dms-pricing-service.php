@@ -141,6 +141,55 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 			return array_values( array_unique( array_filter( array_map( array( __CLASS__, 'normalize_currency' ), $currencies ) ) ) );
 		}
 
+		/**
+		 * Build the legacy V1 pricing metadata without exposing other price groups.
+		 *
+		 * Older Flutter clients expect `_dms_prices` to remain a group-keyed map.
+		 * Keep that shape, but include only the server-authorized group, currency,
+		 * and non-financial unit presentation fields.
+		 *
+		 * @param mixed  $matrix   Product pricing matrix.
+		 * @param string $group    Server-authorized pricing group.
+		 * @param string $currency Server-authorized currency.
+		 * @return array<string,array<string,mixed>>
+		 */
+		public static function legacy_pricing_meta( $matrix, $group, $currency ) {
+			$matrix   = is_array( $matrix ) ? $matrix : array();
+			$group    = self::normalize_group( $group );
+			$currency = self::normalize_currency( $currency );
+			$bucket   = self::price_bucket( $matrix, $group );
+
+			if ( empty( $bucket ) ) {
+				return array();
+			}
+
+			$presentation = self::unit_presentation( $matrix, $group );
+			$scoped       = array(
+				'box_unit_name'          => $presentation['piece_name'],
+				'box_pieces_count'       => $presentation['piece_pieces'],
+				'package_unit_name'      => $presentation['package_name'],
+				'package_pieces_count'   => $presentation['package_pieces'],
+			);
+
+			$currency_keys = $currency === 'usd'
+				? array( 'usd_piece', 'usd_pack', 'usd_package', 'show_usd_piece', 'show_usd_package' )
+				: array( 'syp_piece', 'syp_pack', 'syp_package', 'show_syp_piece', 'show_syp_package' );
+
+			foreach ( $currency_keys as $key ) {
+				if ( array_key_exists( $key, $bucket ) ) {
+					$scoped[ $key ] = $bucket[ $key ];
+				}
+			}
+
+			// Some historical products use a generic price inside the authorized
+			// bucket. It is safe to preserve because no other group is returned.
+			if ( array_key_exists( 'price', $bucket ) ) {
+				$scoped['price'] = $bucket['price'];
+			}
+
+			return array( $group => $scoped );
+		}
+
 		private static function is_group_allowed( $group ) {
 			$configured = function_exists( 'get_option' ) ? get_option( 'dms_price_categories', array() ) : array();
 			if ( ! is_array( $configured ) || empty( $configured ) ) {

@@ -115,6 +115,37 @@ $invalid_variation = DMS_Pricing_Service::preflight_order_items(array(array(
 )), $context);
 expect_true(is_wp_error($invalid_variation), 'Invalid variation relationship must fail.');
 
+$legacy_meta = DMS_Pricing_Service::legacy_pricing_meta(
+    $mock_product_meta[100]['_dms_prices'],
+    'vip',
+    'usd'
+);
+expect_true(array_keys($legacy_meta) === array('vip'), 'Legacy metadata must expose only the authorized group.');
+expect_true(($legacy_meta['vip']['usd_piece'] ?? 0) === 1.5, 'Legacy metadata must preserve the authorized currency price.');
+expect_true(($legacy_meta['vip']['usd_pack'] ?? 0) === 15, 'Legacy metadata must preserve the authorized package price.');
+expect_true(($legacy_meta['vip']['package_pieces_count'] ?? 0) === 12, 'Legacy metadata must preserve unit presentation compatibility.');
+expect_true(!array_key_exists('syp_piece', $legacy_meta['vip'] ?? array()), 'Legacy metadata must not expose another currency.');
+expect_true(strpos(json_encode($legacy_meta), '100') === false, 'Legacy metadata must not expose another group price.');
+
+$guest_meta = DMS_Pricing_Service::legacy_pricing_meta(
+    $mock_product_meta[100]['_dms_prices'],
+    'default',
+    'syp'
+);
+expect_true(array_keys($guest_meta) === array('default'), 'Guest metadata must remain scoped to the default group.');
+expect_true(($guest_meta['default']['syp_piece'] ?? 0) === 100, 'Guest metadata must preserve the default SYP price.');
+expect_true(!array_key_exists('usd_piece', $guest_meta['default'] ?? array()), 'Guest metadata must not expose USD prices.');
+
+$catalog_source = file_get_contents(__DIR__ . '/../includes/api/catalog-logic.php');
+expect_true(
+    substr_count((string) $catalog_source, "'value' => dms_ecom_build_legacy_pricing_meta_payload") === 2,
+    'Both V1 catalogue DTO paths must use the scoped pricing compatibility adapter.'
+);
+expect_true(
+    strpos((string) $catalog_source, "'value' => \$dms_prices") === false,
+    'V1 catalogue DTOs must never return the raw pricing matrix.'
+);
+
 if (!empty($failures)) {
     foreach ($failures as $failure) fwrite(STDERR, "FAIL: {$failure}\n");
     exit(1);

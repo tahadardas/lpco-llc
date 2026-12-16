@@ -341,6 +341,20 @@ function dms_ecom_build_unit_options_payload($product_id, $product, $dms_prices,
 }
 }
 
+if (!function_exists('dms_ecom_build_legacy_pricing_meta_payload')) {
+/**
+ * Preserve the V1 `_dms_prices` envelope without leaking other customer groups.
+ */
+function dms_ecom_build_legacy_pricing_meta_payload($dms_prices, $current_group, $current_currency) {
+    if (!class_exists('DMS_Pricing_Service')) {
+        // Fail closed on installations where the authoritative pricing module
+        // did not load. `unit_options` still carries the resolved public DTO.
+        return array();
+    }
+    return DMS_Pricing_Service::legacy_pricing_meta($dms_prices, $current_group, $current_currency);
+}
+}
+
 if (!function_exists('dms_get_products_with_prices')) {
 function dms_get_products_with_prices($request) {
     if (!function_exists('absint')) return array();
@@ -502,7 +516,10 @@ function dms_get_products_with_prices($request) {
                 'categories' => array_map(function($term) { return array('id' => $term->term_id, 'name' => $term->name, 'slug' => $term->slug); }, $category_terms ?: array()),
                 'images' => $images_payload,
                 'unit_options' => $unit_options, 'unit_display_default_ar' => $unit_display_default_ar, 'unit_display_default_en' => $unit_display_default_en,
-                'meta_data' => array(array('key' => '_dms_prices', 'value' => $dms_prices ?: array()))
+                'meta_data' => array(array(
+                    'key' => '_dms_prices',
+                    'value' => dms_ecom_build_legacy_pricing_meta_payload($dms_prices, $current_group, $current_currency),
+                ))
             );
             $product_data['barcode_1'] = $barcode_payload['barcode_1'];
             $product_data['barcode_2'] = $barcode_payload['barcode_2'];
@@ -1528,7 +1545,10 @@ function dms_get_products_plus($request) {
                 'custom_order' => $app_order_value,
                 'app_order' => $app_order_value,
                 'brand_order' => $brand_slug ? $app_order_value : $global_order_value,
-                'meta_data' => array(array('key' => '_dms_prices', 'value' => $dms_prices ?: array()))
+                'meta_data' => array(array(
+                    'key' => '_dms_prices',
+                    'value' => dms_ecom_build_legacy_pricing_meta_payload($dms_prices, $current_group, $current_currency),
+                ))
             );
             $product_data['barcode_1'] = $barcode_payload['barcode_1'];
             $product_data['barcode_2'] = $barcode_payload['barcode_2'];
