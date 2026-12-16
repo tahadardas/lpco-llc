@@ -11,6 +11,24 @@ if (!defined('ABSPATH')) {
 /**
  * JWT Validation logic.
  */
+function dms_ecom_get_jwt_secret() {
+    if (!defined('JWT_AUTH_SECRET_KEY')) {
+        return new WP_Error('jwt_auth_bad_config', 'مفتاح JWT غير مُعرّف في الإعدادات', array('status' => 403));
+    }
+
+    $configured_secret = JWT_AUTH_SECRET_KEY;
+    if (!is_string($configured_secret) && !is_numeric($configured_secret)) {
+        return new WP_Error('jwt_auth_bad_config', 'إعداد مفتاح JWT غير صالح', array('status' => 403));
+    }
+
+    $secret = (string) $configured_secret;
+    if (trim($secret) === '') {
+        return new WP_Error('jwt_auth_bad_config', 'مفتاح JWT فارغ في الإعدادات', array('status' => 403));
+    }
+
+    return $secret;
+}
+
 function dms_manual_jwt_validate($token) {
     if (empty($token)) {
         return new WP_Error('jwt_auth_invalid_token', 'No token provided', array('status' => 403));
@@ -30,16 +48,17 @@ function dms_manual_jwt_validate($token) {
         return new WP_Error('jwt_auth_invalid_token', 'رمز الدخول غير صالح', array('status' => 403));
     }
     
-    $alg = isset($header->alg) ? $header->alg : 'HS256';
-    if ($alg !== 'HS256') {
+    $alg = isset($header->alg) && is_string($header->alg) ? $header->alg : '';
+    if (!hash_equals('HS256', $alg)) {
         return new WP_Error('jwt_auth_invalid_token', 'خوارزمية توقيع غير مدعومة', array('status' => 403));
     }
     
-    if (!defined('JWT_AUTH_SECRET_KEY')) {
-        return new WP_Error('jwt_auth_bad_config', 'مفتاح JWT غير مُعرّف في الإعدادات', array('status' => 403));
+    $secret = dms_ecom_get_jwt_secret();
+    if (is_wp_error($secret)) {
+        return $secret;
     }
     
-    $expected = hash_hmac('sha256', $header_b64 . '.' . $payload_b64, JWT_AUTH_SECRET_KEY, true);
+    $expected = hash_hmac('sha256', $header_b64 . '.' . $payload_b64, $secret, true);
     if (!hash_equals($expected, $signature)) {
         return new WP_Error('jwt_auth_invalid_token', 'رمز الدخول غير صالح', array('status' => 403));
     }

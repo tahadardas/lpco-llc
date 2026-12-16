@@ -39,6 +39,15 @@ Focused PHPStan comparison reports the same 11 legacy findings in `catalog-logic
 
 The unscoped metadata originated in the initial catalogue implementation and was retained during later hardening work. No prior security validation was removed by this change.
 
+## SEC-02 — JWT configuration closure
+
+- **Attacker model:** unauthenticated caller presenting a forged or malformed bearer token.
+- **Root cause:** a defined but blank `JWT_AUTH_SECRET_KEY` reached `hash_hmac`, and a missing JWT `alg` header inherited an HS256 default.
+- **Fix:** secret resolution fails closed for undefined, blank, or invalidly typed configuration; the header must explicitly declare HS256.
+- **Compatibility:** the configured secret is used byte-for-byte, valid existing HS256 tokens remain accepted, and the ten-year JWT lifetime is unchanged.
+- **Blast radius:** one manual validator called by the shared DMS permission path; all protected REST routes benefit from the same check.
+- **Verification:** valid long-lived token, bad signature, absent algorithm, missing claims, expiry, issuer mismatch, password revocation, missing secret, blank secret, and password-management regression scenarios passed. Focused PHPStan reported zero findings.
+
 ## Analysis methodology
 
 - Strategy: surgical review of the P0 pricing-data boundary.

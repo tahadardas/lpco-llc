@@ -38,8 +38,8 @@ function dms_get_auth_header($request = null) { return $request instanceof WP_RE
 
 require_once __DIR__ . '/../includes/api/user-logic.php';
 
-function make_jwt($payload, $secret = JWT_AUTH_SECRET_KEY) {
-    $header = array('typ' => 'JWT', 'alg' => 'HS256');
+function make_jwt($payload, $secret = JWT_AUTH_SECRET_KEY, $header = null) {
+    $header = is_array($header) ? $header : array('typ' => 'JWT', 'alg' => 'HS256');
     $encode = function($value) { return rtrim(strtr(base64_encode(json_encode($value)), '+/', '-_'), '='); };
     $header_part = $encode($header);
     $payload_part = $encode($payload);
@@ -63,6 +63,9 @@ expect_true($valid === true && get_current_user_id() === 7, 'Valid long-lived JW
 
 $tampered = make_jwt($valid_payload, 'wrong-secret');
 expect_true(is_wp_error(validate_token($tampered)), 'Tampered signature must be rejected.');
+
+$missing_alg = make_jwt($valid_payload, JWT_AUTH_SECRET_KEY, array('typ' => 'JWT'));
+expect_true(is_wp_error(validate_token($missing_alg)), 'JWT without an explicit HS256 algorithm must be rejected.');
 
 $missing_iat = $valid_payload;
 unset($missing_iat['iat']);
