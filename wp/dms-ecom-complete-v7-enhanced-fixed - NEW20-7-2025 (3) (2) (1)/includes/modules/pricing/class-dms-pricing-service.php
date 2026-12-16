@@ -126,7 +126,103 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 				);
 			}
 
+			$stock_error = self::validate_aggregated_stock( $resolved, $context );
+			if ( is_wp_error( $stock_error ) ) {
+				return $stock_error;
+			}
+
 			return $resolved;
+		}
+
+		/**
+		 * Validate the combined base quantity for every WooCommerce stock owner.
+		 * Variations that delegate inventory to their parent are grouped together.
+		 */
+		private static function validate_aggregated_stock( $resolved, $context ) {
+			$groups    = array();
+			$conflicts = array();
+
+			foreach ( $resolved as $line_index => $line ) {
+				$product = $line['product'] ?? null;
+				if ( ! is_object( $product ) ) {
+					continue;
+				}
+				if ( method_exists( $product, 'is_in_stock' ) && ! $product->is_in_stock() ) {
+					$conflicts[] = array(
+						'line_index' => $line_index,
+						'product_id' => absint( $line['product_id'] ?? 0 ),
+						'code'       => 'out_of_stock',
+						'message'    => 'أحد منتجات السلة غير متوفر حالياً.',
+						'details'    => array( 'product_id' => absint( $line['product_id'] ?? 0 ) ),
+					);
+					continue;
+				}
+
+				$stock_product_id = absint( $line['stock_product_id'] ?? 0 );
+				if ( $stock_product_id <= 0 ) {
+					$stock_product_id = absint( $line['variation_id'] ?? 0 ) ?: absint( $line['product_id'] ?? 0 );
+				}
+				if ( ! isset( $groups[ $stock_product_id ] ) ) {
+					$stock_product = $product;
+					if ( function_exists( 'wc_get_product' ) ) {
+						$candidate = wc_get_product( $stock_product_id );
+						if ( $candidate ) {
+							$stock_product = $candidate;
+						}
+					}
+					$groups[ $stock_product_id ] = array(
+						'product'    => $stock_product,
+						'quantity'   => 0,
+						'line_indexes' => array(),
+						'product_ids'  => array(),
+					);
+				}
+
+				$line_quantity = absint( $line['base_stock_quantity'] ?? 0 );
+				if ( $groups[ $stock_product_id ]['quantity'] > PHP_INT_MAX - $line_quantity ) {
+					$groups[ $stock_product_id ]['quantity'] = PHP_INT_MAX;
+				} else {
+					$groups[ $stock_product_id ]['quantity'] += $line_quantity;
+				}
+				$groups[ $stock_product_id ]['line_indexes'][] = $line_index;
+				$groups[ $stock_product_id ]['product_ids'][]  = absint( $line['product_id'] ?? 0 );
+			}
+
+			foreach ( $groups as $stock_product_id => $group ) {
+				$product  = $group['product'];
+				$quantity = $group['quantity'];
+				if ( method_exists( $product, 'has_enough_stock' ) && ! $product->has_enough_stock( $quantity ) ) {
+					$conflicts[] = array(
+						'line_index' => $group['line_indexes'][0] ?? 0,
+						'product_id' => $group['product_ids'][0] ?? 0,
+						'code'       => 'insufficient_stock',
+						'message'    => 'الكمية المطلوبة غير متوفرة حالياً.',
+						'details'    => array(
+							'stock_product_id'   => $stock_product_id,
+							'product_ids'        => array_values( array_unique( $group['product_ids'] ) ),
+							'line_indexes'       => $group['line_indexes'],
+							'base_stock_quantity' => $quantity,
+						),
+					);
+				}
+			}
+
+			if ( empty( $conflicts ) ) {
+				return true;
+			}
+
+			return new WP_Error(
+				'invalid_order_items',
+				'تحتوي السلة على عناصر غير صالحة أو غير متاحة.',
+				array(
+					'status'          => 400,
+					'pricing_context' => array(
+						'group'    => $context['group'],
+						'currency' => $context['currency'],
+					),
+					'conflicts'       => $conflicts,
+				)
+			);
 		}
 
 		public static function normalize_group( $group ) {
@@ -413,21 +509,6 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 			}
 			$base_stock_quantity = $quantity * $stock_factor;
 
-			if ( method_exists( $product, 'is_in_stock' ) && ! $product->is_in_stock() ) {
-				return new WP_Error( 'out_of_stock', 'أحد منتجات السلة غير متوفر حالياً.', array( 'product_id' => $product_id ) );
-			}
-			if ( method_exists( $product, 'has_enough_stock' ) && ! $product->has_enough_stock( $base_stock_quantity ) ) {
-				return new WP_Error(
-					'insufficient_stock',
-					'الكمية المطلوبة غير متوفرة حالياً.',
-					array(
-						'product_id'          => $product_id,
-						'quantity'            => $quantity,
-						'base_stock_quantity' => $base_stock_quantity,
-						'stock_factor'        => $stock_factor,
-					)
-				);
-			}
 			$piece_price  = self::resolve_piece_price( $product, $matrix, $context['group'], $context['currency'], false );
 			$unit_price   = $unit_type === 'package'
 				? self::resolve_package_price( $piece_price, $matrix, $context['group'], $context['currency'], $presentation['package_pieces'] )
@@ -466,6 +547,9 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 			}
 
 			$attributes = is_array( $item['attributes'] ?? null ) ? $item['attributes'] : array();
+			$stock_product_id = method_exists( $product, 'get_stock_managed_by_id' )
+				? absint( $product->get_stock_managed_by_id() )
+				: ( $variation_id ?: $product_id );
 			return array(
 				'product_id'          => $product_id,
 				'variation_id'        => $variation_id,
@@ -474,6 +558,7 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 				'sale_quantity'       => $quantity,
 				'base_stock_quantity' => $base_stock_quantity,
 				'stock_factor'        => $stock_factor,
+				'stock_product_id'    => $stock_product_id ?: ( $variation_id ?: $product_id ),
 				'attributes'          => $attributes,
 				'unit_type'           => $unit_type,
 				'unit_name'           => $unit_type === 'package' ? $presentation['package_name'] : $presentation['piece_name'],

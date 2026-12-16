@@ -131,6 +131,14 @@ The unscoped metadata originated in the initial catalogue implementation and was
 - **Blast radius:** new API-created line-item stock preflight and WooCommerce stock reduction for lines carrying the new hidden factor. Other WooCommerce orders and legacy lines without that metadata return the original quantity unchanged.
 - **Verification:** regression cases cover piece and package factors, insufficient converted stock, sale-unit opt-out, hidden metadata, visible order quantity and hook registration, followed by the full DMS CLI gate and focused static comparison.
 
+## BIZ-03 — shared-cart inventory aggregation
+
+- **Failure model:** two individually valid lines could consume the same WooCommerce stock record and exceed it only in aggregate, especially when a variation delegates inventory to its parent product.
+- **Fix:** fully resolve line units and their base quantities, group them by WooCommerce's `get_stock_managed_by_id()` identity, and call the stock owner's native availability check once with the combined amount.
+- **Business compatibility:** selected product stock status remains enforced, `has_enough_stock()` remains authoritative for managed/unmanaged stock and backorders, and order lines continue to preserve their separate displayed quantities, prices and variation identities.
+- **Blast radius:** server-side preflight for multi-line orders. No product balance, stock status, backorder setting, order item, cart cache or historical order is mutated by the aggregation pass.
+- **Verification:** tests prove duplicate lines and parent/variation lines cannot exceed shared stock, while the existing backorder allowance still permits the same order. Package conversion and pricing regressions remain green.
+
 ## Analysis methodology
 
 - Strategy: surgical review of each completed P0 boundary against the fixed baseline.

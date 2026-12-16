@@ -48,13 +48,15 @@ class MockProduct {
     private $id;
     private $parent_id;
 	public $stock_checks = array();
+	public $allow_backorders = false;
     public function __construct($id, $parent_id = 0) { $this->id = $id; $this->parent_id = $parent_id; }
     public function get_parent_id() { return $this->parent_id; }
+    public function get_stock_managed_by_id() { return $this->parent_id > 0 ? $this->parent_id : $this->id; }
     public function get_price() { return '99'; }
     public function get_regular_price() { return '99'; }
     public function is_purchasable() { return true; }
     public function is_in_stock() { return true; }
-    public function has_enough_stock($quantity) { $this->stock_checks[] = $quantity; return $quantity <= 50; }
+    public function has_enough_stock($quantity) { $this->stock_checks[] = $quantity; return $this->allow_backorders || $quantity <= 50; }
 }
 $mock_products = array(100 => new MockProduct(100), 101 => new MockProduct(101, 100));
 function wc_get_product($product_id) { global $mock_products; return $mock_products[$product_id] ?? false; }
@@ -80,7 +82,7 @@ expect_true(abs(($piece[0]['unit_price'] ?? 0) - 1.50) < 0.001, 'Piece price mus
 expect_true(($piece[0]['sale_quantity'] ?? 0) === 2, 'Piece sale quantity must remain visible and unchanged.');
 expect_true(($piece[0]['base_stock_quantity'] ?? 0) === 2, 'Piece stock quantity must use the base-piece factor.');
 
-$mock_products[101]->stock_checks = array();
+$mock_products[100]->stock_checks = array();
 $package = DMS_Pricing_Service::preflight_order_items(array(array(
     'product_id' => 100,
     'variation_id' => 101,
@@ -93,7 +95,7 @@ expect_true(($package[0]['unit_type'] ?? '') === 'package', 'Package alias must 
 expect_true(($package[0]['unit_pieces'] ?? 0) === 12, 'Package pieces must come from product metadata.');
 expect_true(($package[0]['quantity'] ?? 0) === 1, 'Invoice/order quantity must remain the requested package count.');
 expect_true(($package[0]['base_stock_quantity'] ?? 0) === 12, 'One package must consume twelve base stock pieces.');
-expect_true($mock_products[101]->stock_checks === array(12), 'WooCommerce stock validation must receive base stock quantity.');
+expect_true($mock_products[100]->stock_checks === array(12), 'WooCommerce stock validation must use the variation stock owner and base quantity.');
 
 $insufficient_package = DMS_Pricing_Service::preflight_order_items(array(array(
     'product_id' => 100,
@@ -104,6 +106,28 @@ $insufficient_package = DMS_Pricing_Service::preflight_order_items(array(array(
 )), $context);
 expect_true(is_wp_error($insufficient_package), 'Package stock must fail when converted base quantity is unavailable.');
 expect_true((($insufficient_package->get_error_data()['conflicts'][0]['details']['base_stock_quantity'] ?? 0) === 60), 'Stock conflict must report the converted base quantity.');
+
+$aggregated = DMS_Pricing_Service::preflight_order_items(array(
+    array('product_id' => 100, 'quantity' => 30, 'unit_type' => 'piece', 'unit_price' => 1.5),
+    array('product_id' => 100, 'quantity' => 25, 'unit_type' => 'piece', 'unit_price' => 1.5),
+), $context);
+expect_true(is_wp_error($aggregated), 'Shared stock must be checked after quantities from duplicate cart lines are aggregated.');
+expect_true((($aggregated->get_error_data()['conflicts'][0]['details']['base_stock_quantity'] ?? 0) === 55), 'Duplicate lines must report their combined base stock quantity.');
+
+$variation_aggregate = DMS_Pricing_Service::preflight_order_items(array(
+    array('product_id' => 100, 'quantity' => 30, 'unit_type' => 'piece', 'unit_price' => 1.5),
+    array('product_id' => 100, 'variation_id' => 101, 'quantity' => 2, 'unit_type' => 'package', 'unit_price' => 15),
+), $context);
+expect_true(is_wp_error($variation_aggregate), 'Parent and variation lines sharing inventory must be aggregated.');
+expect_true((($variation_aggregate->get_error_data()['conflicts'][0]['details']['base_stock_quantity'] ?? 0) === 54), 'Variation aggregation must include its package conversion factor.');
+
+$mock_products[100]->allow_backorders = true;
+$backordered = DMS_Pricing_Service::preflight_order_items(array(
+    array('product_id' => 100, 'quantity' => 40, 'unit_type' => 'piece', 'unit_price' => 1.5),
+    array('product_id' => 100, 'quantity' => 40, 'unit_type' => 'piece', 'unit_price' => 1.5),
+), $context);
+expect_true(!is_wp_error($backordered), 'Existing WooCommerce backorder allowance must remain authoritative.');
+$mock_products[100]->allow_backorders = false;
 
 class MockOrderItemForStock {
     private $factor;
