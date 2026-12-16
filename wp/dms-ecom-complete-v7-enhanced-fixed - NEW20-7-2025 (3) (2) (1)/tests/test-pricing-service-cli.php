@@ -47,13 +47,14 @@ function wc_get_price_decimals() { return 2; }
 class MockProduct {
     private $id;
     private $parent_id;
+	public $stock_checks = array();
     public function __construct($id, $parent_id = 0) { $this->id = $id; $this->parent_id = $parent_id; }
     public function get_parent_id() { return $this->parent_id; }
     public function get_price() { return '99'; }
     public function get_regular_price() { return '99'; }
     public function is_purchasable() { return true; }
     public function is_in_stock() { return true; }
-    public function has_enough_stock($quantity) { return $quantity <= 50; }
+    public function has_enough_stock($quantity) { $this->stock_checks[] = $quantity; return $quantity <= 50; }
 }
 $mock_products = array(100 => new MockProduct(100), 101 => new MockProduct(101, 100));
 function wc_get_product($product_id) { global $mock_products; return $mock_products[$product_id] ?? false; }
@@ -76,7 +77,10 @@ $piece = DMS_Pricing_Service::preflight_order_items(array(array(
 )), $context);
 expect_true(!is_wp_error($piece), 'Matching piece price should pass.');
 expect_true(abs(($piece[0]['unit_price'] ?? 0) - 1.50) < 0.001, 'Piece price must come from vip/USD matrix.');
+expect_true(($piece[0]['sale_quantity'] ?? 0) === 2, 'Piece sale quantity must remain visible and unchanged.');
+expect_true(($piece[0]['base_stock_quantity'] ?? 0) === 2, 'Piece stock quantity must use the base-piece factor.');
 
+$mock_products[101]->stock_checks = array();
 $package = DMS_Pricing_Service::preflight_order_items(array(array(
     'product_id' => 100,
     'variation_id' => 101,
@@ -87,6 +91,34 @@ $package = DMS_Pricing_Service::preflight_order_items(array(array(
 expect_true(!is_wp_error($package), 'Package alias should pass.');
 expect_true(($package[0]['unit_type'] ?? '') === 'package', 'Package alias must be canonicalized.');
 expect_true(($package[0]['unit_pieces'] ?? 0) === 12, 'Package pieces must come from product metadata.');
+expect_true(($package[0]['quantity'] ?? 0) === 1, 'Invoice/order quantity must remain the requested package count.');
+expect_true(($package[0]['base_stock_quantity'] ?? 0) === 12, 'One package must consume twelve base stock pieces.');
+expect_true($mock_products[101]->stock_checks === array(12), 'WooCommerce stock validation must receive base stock quantity.');
+
+$insufficient_package = DMS_Pricing_Service::preflight_order_items(array(array(
+    'product_id' => 100,
+    'variation_id' => 101,
+    'quantity' => 5,
+    'unit_type' => 'package',
+    'unit_price' => 15,
+)), $context);
+expect_true(is_wp_error($insufficient_package), 'Package stock must fail when converted base quantity is unavailable.');
+expect_true((($insufficient_package->get_error_data()['conflicts'][0]['details']['base_stock_quantity'] ?? 0) === 60), 'Stock conflict must report the converted base quantity.');
+
+class MockOrderItemForStock {
+    private $factor;
+    public function __construct($factor) { $this->factor = $factor; }
+    public function get_meta($key, $single = false) { return $key === '_dms_stock_factor' ? $this->factor : ''; }
+}
+expect_true(DMS_Pricing_Service::stock_reduction_quantity(2, null, new MockOrderItemForStock(12)) === 24.0, 'WooCommerce reduction must use converted base stock quantity.');
+expect_true(DMS_Pricing_Service::stock_reduction_quantity(2, null, new MockOrderItemForStock(1)) === 2, 'Piece stock reduction must remain unchanged.');
+
+$mock_product_meta[100]['_dms_stock_unit'] = 'sale_unit';
+expect_true(
+    DMS_Pricing_Service::stock_conversion_factor(100, $mock_products[100], 'package', array('package_pieces' => 12, 'piece_pieces' => 1)) === 1,
+    'Explicit sale-unit stock products must preserve their existing stock definition.'
+);
+unset($mock_product_meta[100]['_dms_stock_unit']);
 
 $stale = DMS_Pricing_Service::preflight_order_items(array(array(
     'product_id' => 100,
@@ -145,6 +177,13 @@ expect_true(
     strpos((string) $catalog_source, "'value' => \$dms_prices") === false,
     'V1 catalogue DTOs must never return the raw pricing matrix.'
 );
+
+$order_source = file_get_contents(__DIR__ . '/../includes/modules/orders/class-dms-order-service.php');
+expect_true(strpos((string) $order_source, "'_dms_base_stock_quantity'") !== false, 'Order item must persist the converted base stock quantity.');
+expect_true(strpos((string) $order_source, "set_quantity( \$resolved['quantity'] )") !== false, 'Displayed invoice quantity must remain the sale quantity.');
+
+$bootstrap_source = file_get_contents(__DIR__ . '/../dms-ecom.php');
+expect_true(strpos((string) $bootstrap_source, 'DMS_Pricing_Service::register_hooks();') !== false, 'Canonical WooCommerce stock hook must be registered.');
 
 if (!empty($failures)) {
     foreach ($failures as $failure) fwrite(STDERR, "FAIL: {$failure}\n");

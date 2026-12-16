@@ -15,6 +15,12 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 		const DEFAULT_GROUP    = 'default';
 		const DEFAULT_CURRENCY = 'syp';
 
+		public static function register_hooks() {
+			if ( function_exists( 'add_filter' ) ) {
+				add_filter( 'woocommerce_order_item_quantity', array( __CLASS__, 'stock_reduction_quantity' ), 10, 3 );
+			}
+		}
+
 		public static function get_user_context( $user_id, $is_guest = false ) {
 			$user_id = absint( $user_id );
 
@@ -273,6 +279,49 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 			return $piece_price > 0 && $pieces > 0 ? $piece_price * $pieces : 0;
 		}
 
+		/**
+		 * Resolve how many WooCommerce base-stock units one displayed sale unit consumes.
+		 *
+		 * LPCO stores stock in the canonical piece unit. A product that intentionally
+		 * stores stock in the selected sale unit can opt out with the compatibility
+		 * metadata key `_dms_stock_unit=sale_unit` or the compatibility filter.
+		 */
+		public static function stock_conversion_factor( $product_id, $product, $unit_type, $presentation ) {
+			$stock_unit = function_exists( 'get_post_meta' )
+				? strtolower( trim( (string) get_post_meta( absint( $product_id ), '_dms_stock_unit', true ) ) )
+				: '';
+			if ( $stock_unit === '' ) {
+				$stock_unit = 'piece';
+			}
+			$stock_unit = apply_filters( 'dms_ecom_base_stock_unit', $stock_unit, absint( $product_id ), $product );
+			$stock_unit = strtolower( trim( (string) $stock_unit ) );
+
+			if ( in_array( $stock_unit, array( 'sale', 'sale_unit', 'selected_unit' ), true ) ) {
+				return 1;
+			}
+
+			$factor = $unit_type === 'package'
+				? absint( $presentation['package_pieces'] ?? 0 )
+				: absint( $presentation['piece_pieces'] ?? 0 );
+			return max( 1, $factor );
+		}
+
+		/**
+		 * Let WooCommerce reduce stock by the same base-unit quantity preflight checked.
+		 * WooCommerce persists the filtered quantity in `_reduced_stock`, so its native
+		 * cancellation/refund restoration continues to restore the identical amount.
+		 */
+		public static function stock_reduction_quantity( $quantity, $order, $item ) {
+			if ( ! is_object( $item ) || ! method_exists( $item, 'get_meta' ) ) {
+				return $quantity;
+			}
+			$factor = absint( $item->get_meta( '_dms_stock_factor', true ) );
+			if ( $factor <= 1 ) {
+				return $quantity;
+			}
+			return floatval( $quantity ) * $factor;
+		}
+
 		private static function is_group_allowed( $group ) {
 			$configured = function_exists( 'get_option' ) ? get_option( 'dms_price_categories', array() ) : array();
 			if ( ! is_array( $configured ) || empty( $configured ) ) {
@@ -341,20 +390,6 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 			if ( method_exists( $product, 'is_purchasable' ) && ! $product->is_purchasable() ) {
 				return new WP_Error( 'product_not_purchasable', 'أحد منتجات السلة غير متاح للشراء.', array( 'product_id' => $product_id ) );
 			}
-			if ( method_exists( $product, 'is_in_stock' ) && ! $product->is_in_stock() ) {
-				return new WP_Error( 'out_of_stock', 'أحد منتجات السلة غير متوفر حالياً.', array( 'product_id' => $product_id ) );
-			}
-			if ( method_exists( $product, 'has_enough_stock' ) && ! $product->has_enough_stock( $quantity ) ) {
-				return new WP_Error(
-					'insufficient_stock',
-					'الكمية المطلوبة غير متوفرة حالياً.',
-					array(
-						'product_id' => $product_id,
-						'quantity'   => $quantity,
-					)
-				);
-			}
-
 			$meta_lookup   = self::meta_lookup( $item['meta_data'] ?? array() );
 			$raw_unit_type = $item['unit_type'] ?? ( $item['dms_unit_type'] ?? ( $meta_lookup['unit_type'] ?? 'piece' ) );
 			$unit_type     = self::canonical_unit_type( $raw_unit_type );
@@ -372,6 +407,27 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 			$matrix       = get_post_meta( $product_id, '_dms_prices', true );
 			$matrix       = is_array( $matrix ) ? $matrix : array();
 			$presentation = self::unit_presentation( $matrix, $context['group'] );
+			$stock_factor = self::stock_conversion_factor( $product_id, $product, $unit_type, $presentation );
+			if ( $quantity > intdiv( PHP_INT_MAX, $stock_factor ) ) {
+				return new WP_Error( 'invalid_quantity', 'الكمية المطلوبة أكبر من الحد المسموح.', array( 'product_id' => $product_id ) );
+			}
+			$base_stock_quantity = $quantity * $stock_factor;
+
+			if ( method_exists( $product, 'is_in_stock' ) && ! $product->is_in_stock() ) {
+				return new WP_Error( 'out_of_stock', 'أحد منتجات السلة غير متوفر حالياً.', array( 'product_id' => $product_id ) );
+			}
+			if ( method_exists( $product, 'has_enough_stock' ) && ! $product->has_enough_stock( $base_stock_quantity ) ) {
+				return new WP_Error(
+					'insufficient_stock',
+					'الكمية المطلوبة غير متوفرة حالياً.',
+					array(
+						'product_id'          => $product_id,
+						'quantity'            => $quantity,
+						'base_stock_quantity' => $base_stock_quantity,
+						'stock_factor'        => $stock_factor,
+					)
+				);
+			}
 			$piece_price  = self::resolve_piece_price( $product, $matrix, $context['group'], $context['currency'], false );
 			$unit_price   = $unit_type === 'package'
 				? self::resolve_package_price( $piece_price, $matrix, $context['group'], $context['currency'], $presentation['package_pieces'] )
@@ -411,16 +467,19 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 
 			$attributes = is_array( $item['attributes'] ?? null ) ? $item['attributes'] : array();
 			return array(
-				'product_id'   => $product_id,
-				'variation_id' => $variation_id,
-				'product'      => $product,
-				'quantity'     => $quantity,
-				'attributes'   => $attributes,
-				'unit_type'    => $unit_type,
-				'unit_name'    => $unit_type === 'package' ? $presentation['package_name'] : $presentation['piece_name'],
-				'unit_pieces'  => $unit_type === 'package' ? $presentation['package_pieces'] : $presentation['piece_pieces'],
-				'unit_price'   => $server_price,
-				'line_total'   => round( $server_price * $quantity, $decimals ),
+				'product_id'          => $product_id,
+				'variation_id'        => $variation_id,
+				'product'             => $product,
+				'quantity'            => $quantity,
+				'sale_quantity'       => $quantity,
+				'base_stock_quantity' => $base_stock_quantity,
+				'stock_factor'        => $stock_factor,
+				'attributes'          => $attributes,
+				'unit_type'           => $unit_type,
+				'unit_name'           => $unit_type === 'package' ? $presentation['package_name'] : $presentation['piece_name'],
+				'unit_pieces'         => $unit_type === 'package' ? $presentation['package_pieces'] : $presentation['piece_pieces'],
+				'unit_price'          => $server_price,
+				'line_total'          => round( $server_price * $quantity, $decimals ),
 			);
 		}
 

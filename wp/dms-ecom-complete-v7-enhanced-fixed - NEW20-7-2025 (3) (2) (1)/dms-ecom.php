@@ -35,6 +35,7 @@ require_once DMS_ECOM_PATH . 'includes/modules/catalog/class-dms-product-dto-fac
 require_once DMS_ECOM_PATH . 'includes/modules/notifications/class-dms-notification-job-service.php';
 require_once DMS_ECOM_PATH . 'includes/modules/notifications/class-dms-email-job-service.php';
 
+DMS_Pricing_Service::register_hooks();
 DMS_Database_Migrator::register(__FILE__);
 DMS_Catalog_Read_Model::register_hooks();
 

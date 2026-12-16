@@ -122,6 +122,15 @@ The unscoped metadata originated in the initial catalogue implementation and was
 - **Blast radius:** server-side price resolution only. Cart persistence, order creation, warehouse routing, payment, authentication and the Flutter UI are unchanged.
 - **Verification:** all 20 DMS CLI suites and the extended pricing golden master pass. PHP syntax passes, and focused PHPStan has no new finding relative to the fixed baseline.
 
+## BIZ-02 — sale units and base inventory
+
+- **Failure model:** a package containing multiple canonical pieces was validated and later deducted as one WooCommerce stock unit because the displayed order quantity was reused as the inventory quantity.
+- **Current LPCO definition:** product matrices describe the canonical piece unit and the number of those units in each package. WooCommerce remains the source of the numeric stock balance; the displayed order quantity remains the selected sale unit.
+- **Fix:** preflight derives `base_stock_quantity = sale_quantity × unit factor` and checks that value through the product's native `has_enough_stock`, preserving WooCommerce backorder behavior. The order item still stores and displays sale quantity, price and unit metadata. A hidden factor feeds WooCommerce's documented order-item quantity filter, whose resulting `_reduced_stock` value is also what native cancellation/refund restoration uses.
+- **Compatibility:** products intentionally stocked in sale units can declare `_dms_stock_unit=sale_unit` or use `dms_ecom_base_stock_unit`. Existing invoices, totals, package labels and order quantities are unchanged. No current stock balance, historical order or stored product matrix is migrated.
+- **Blast radius:** new API-created line-item stock preflight and WooCommerce stock reduction for lines carrying the new hidden factor. Other WooCommerce orders and legacy lines without that metadata return the original quantity unchanged.
+- **Verification:** regression cases cover piece and package factors, insufficient converted stock, sale-unit opt-out, hidden metadata, visible order quantity and hook registration, followed by the full DMS CLI gate and focused static comparison.
+
 ## Analysis methodology
 
 - Strategy: surgical review of each completed P0 boundary against the fixed baseline.
