@@ -148,6 +148,15 @@ The unscoped metadata originated in the initial catalogue implementation and was
 - **Blast radius:** UUID replay and reservation matching. UUID format, customer scoping, pricing preflight, Flutter pending-order UUID reuse and response fields are unchanged.
 - **Verification:** runtime tests cover same-payload replay, changed payload rejection, each newly bound field, canonical equivalence, cross-customer isolation and compatible legacy completion; source guards prove mismatch validation precedes the replay response.
 
+## BIZ-04B — leased and fenced idempotency transitions
+
+- **Failure model:** a long-running worker could outlive its timestamp lease, while a second worker deleted and recreated the reservation. The first worker could still persist an order, and completion was a non-conditional option update. A crash after order save also lacked a durable intermediate state.
+- **Fix:** retain the unique customer+UUID option key, but transition its serialized record with database compare-and-swap. PROCESSING leases have an owner and monotonically increasing fencing token; heartbeat renews only the current owner; stale/retryable takeover increments the fence; stale workers fail their pre-save heartbeat. ORDER_PERSISTED records bind the saved Order ID and recover to COMPLETED without creating another order.
+- **Failure states:** retryable failure remains as FAILED_RETRYABLE and can be atomically reclaimed. FAILED_TERMINAL is durable and cannot be reclaimed. Completed records discard their lease owner while retaining fingerprint, order ID and fence audit history.
+- **Compatibility:** external response states and UUIDs remain unchanged. Existing lowercase PROCESSING/COMPLETED records are read case-insensitively, old reservations without fencing can be reclaimed with fence 1, and existing-order ownership is still checked against the authenticated customer.
+- **Blast radius:** server order-creation reservation lifecycle. Product pricing, stock policy, saved order payloads, Flutter retry UUIDs and WooCommerce payment/status behavior are unchanged.
+- **Verification:** deterministic tests cover atomic claim, parallel rejection, lease renewal, stale takeover, stale-worker fencing, retryable reclaim, terminal rejection, persisted-order crash recovery and completed replay. A true multi-process WordPress/MySQL concurrency run is still required before release sign-off.
+
 ## Analysis methodology
 
 - Strategy: surgical review of each completed P0 boundary against the fixed baseline.

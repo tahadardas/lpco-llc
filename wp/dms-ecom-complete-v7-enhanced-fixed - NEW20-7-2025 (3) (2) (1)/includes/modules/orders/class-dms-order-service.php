@@ -101,9 +101,12 @@ if ( ! class_exists( 'DMS_Order_Service' ) ) {
 				if ( is_wp_error( $claim ) ) {
 					return $claim;
 				}
-				if ( ( $claim['state'] ?? '' ) === 'completed' ) {
+				if ( in_array( (string) ( $claim['state'] ?? '' ), array( 'completed', 'order_persisted' ), true ) ) {
 					$completed_order = function_exists( 'wc_get_order' ) ? wc_get_order( absint( $claim['order_id'] ?? 0 ) ) : null;
 					if ( $completed_order && absint( $completed_order->get_customer_id() ) === $customer_id ) {
+						if ( ( $claim['state'] ?? '' ) === 'order_persisted' ) {
+							DMS_Order_Idempotency_Store::complete( $claim, $completed_order->get_id() );
+						}
 						return self::response( $completed_order, $order_uuid, true );
 					}
 					return new WP_Error( 'idempotency_order_missing', 'تعذر استعادة الطلب المنشأ مسبقاً.', array( 'status' => 409 ) );
@@ -188,6 +191,20 @@ if ( ! class_exists( 'DMS_Order_Service' ) ) {
 					$order->add_order_note( $notes );
 				}
 
+				$renewed_claim = DMS_Order_Idempotency_Store::heartbeat( $claim );
+				if ( ! is_array( $renewed_claim ) ) {
+					if ( method_exists( $order, 'delete' ) ) {
+						$order->delete( true );
+					}
+					$order = null;
+					return new WP_Error(
+						'idempotency_lease_lost',
+						'تعذر تثبيت حجز الطلب. يرجى إعادة المحاولة بالطلب نفسه.',
+						array( 'status' => 409, 'retry_after' => 2 )
+					);
+				}
+				$claim = $renewed_claim;
+
 				$order->calculate_totals();
 				$sham_cash_payload = null;
 				if ( $payment_method === 'instant_barcode' && function_exists( 'dms_ecom_setup_sham_cash' ) ) {
@@ -195,7 +212,10 @@ if ( ! class_exists( 'DMS_Order_Service' ) ) {
 				}
 				$order->save();
 				$order_saved = true;
-				DMS_Order_Idempotency_Store::complete( $claim, $order->get_id() );
+				$persisted_claim = DMS_Order_Idempotency_Store::order_persisted( $claim, $order->get_id() );
+				if ( is_array( $persisted_claim ) ) {
+					DMS_Order_Idempotency_Store::complete( $persisted_claim, $order->get_id() );
+				}
 
 				if ( function_exists( 'dms_ecom_log' ) ) {
 					dms_ecom_log(

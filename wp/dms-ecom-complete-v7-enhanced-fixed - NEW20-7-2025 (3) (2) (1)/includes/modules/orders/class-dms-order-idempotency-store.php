@@ -11,6 +11,11 @@ if ( ! class_exists( 'DMS_Order_Idempotency_Store' ) ) {
 	class DMS_Order_Idempotency_Store {
 		const OPTION_PREFIX  = 'dms_order_idem_';
 		const PROCESSING_TTL = 300;
+		const STATUS_PROCESSING       = 'PROCESSING';
+		const STATUS_ORDER_PERSISTED  = 'ORDER_PERSISTED';
+		const STATUS_COMPLETED        = 'COMPLETED';
+		const STATUS_FAILED_RETRYABLE = 'FAILED_RETRYABLE';
+		const STATUS_FAILED_TERMINAL  = 'FAILED_TERMINAL';
 
 		public static function fingerprint( $customer_id, $params ) {
 			$order_meta = self::meta_lookup( $params['meta_data'] ?? array() );
@@ -46,23 +51,22 @@ if ( ! class_exists( 'DMS_Order_Idempotency_Store' ) ) {
 		public static function claim( $customer_id, $order_uuid, $fingerprint, $compatible_fingerprints = array() ) {
 			$option_name = self::option_name( $customer_id, $order_uuid );
 			$token       = function_exists( 'wp_generate_uuid4' ) ? wp_generate_uuid4() : uniqid( 'dms_', true );
+			$now         = time();
 			$record      = array(
-				'status'      => 'processing',
-				'customer_id' => absint( $customer_id ),
-				'order_uuid'  => (string) $order_uuid,
-				'fingerprint' => (string) $fingerprint,
-				'token'       => $token,
-				'created_at'  => time(),
-				'updated_at'  => time(),
+				'status'           => self::STATUS_PROCESSING,
+				'customer_id'      => absint( $customer_id ),
+				'order_uuid'       => (string) $order_uuid,
+				'fingerprint'      => (string) $fingerprint,
+				'token'            => $token,
+				'lease_owner'      => $token,
+				'fencing_token'    => 1,
+				'lease_expires_at' => $now + self::PROCESSING_TTL,
+				'created_at'       => $now,
+				'updated_at'       => $now,
 			);
 
 			if ( add_option( $option_name, $record, '', false ) ) {
-				return array(
-					'state'       => 'claimed',
-					'option_name' => $option_name,
-					'token'       => $token,
-					'record'      => $record,
-				);
+				return self::claim_payload( $option_name, $record );
 			}
 
 			$existing = get_option( $option_name, array() );
@@ -77,19 +81,41 @@ if ( ! class_exists( 'DMS_Order_Idempotency_Store' ) ) {
 					array( 'status' => 409 )
 				);
 			}
-			if ( ( $existing['status'] ?? '' ) === 'completed' && absint( $existing['order_id'] ?? 0 ) > 0 ) {
+			$status = strtoupper( (string) ( $existing['status'] ?? '' ) );
+			if ( $status === self::STATUS_COMPLETED && absint( $existing['order_id'] ?? 0 ) > 0 ) {
 				return array(
 					'state'    => 'completed',
 					'order_id' => absint( $existing['order_id'] ),
 					'record'   => $existing,
 				);
 			}
+			if ( $status === self::STATUS_ORDER_PERSISTED && absint( $existing['order_id'] ?? 0 ) > 0 ) {
+				$payload          = self::claim_payload( $option_name, $existing );
+				$payload['state'] = 'order_persisted';
+				$payload['order_id'] = absint( $existing['order_id'] );
+				return $payload;
+			}
+			if ( $status === self::STATUS_FAILED_TERMINAL ) {
+				return new WP_Error( 'idempotency_failed_terminal', 'تعذر إعادة محاولة هذا الطلب.', array( 'status' => 409 ) );
+			}
 
-			$updated_at = absint( $existing['updated_at'] ?? $existing['created_at'] ?? 0 );
-			if ( $updated_at > 0 && ( time() - $updated_at ) > self::PROCESSING_TTL ) {
-				// Compare-and-delete: only remove the exact stale reservation read above.
-				if ( self::delete_if_unchanged( $option_name, $existing ) ) {
-					return self::claim( $customer_id, $order_uuid, $fingerprint, $compatible_fingerprints );
+			$lease_expires_at = absint( $existing['lease_expires_at'] ?? 0 );
+			$updated_at       = absint( $existing['updated_at'] ?? $existing['created_at'] ?? 0 );
+			$is_stale         = $lease_expires_at > 0
+				? $lease_expires_at < $now
+				: ( $updated_at > 0 && ( $now - $updated_at ) > self::PROCESSING_TTL );
+			if ( $status === self::STATUS_FAILED_RETRYABLE || $is_stale ) {
+				$replacement                     = $existing;
+				$replacement['status']           = self::STATUS_PROCESSING;
+				$replacement['fingerprint']      = (string) $fingerprint;
+				$replacement['token']            = $token;
+				$replacement['lease_owner']      = $token;
+				$replacement['fencing_token']    = max( 0, absint( $existing['fencing_token'] ?? 0 ) ) + 1;
+				$replacement['lease_expires_at'] = $now + self::PROCESSING_TTL;
+				$replacement['updated_at']       = $now;
+				unset( $replacement['order_id'], $replacement['failure_code'] );
+				if ( self::compare_and_swap( $option_name, $existing, $replacement ) ) {
+					return self::claim_payload( $option_name, $replacement );
 				}
 			}
 
@@ -103,53 +129,143 @@ if ( ! class_exists( 'DMS_Order_Idempotency_Store' ) ) {
 			);
 		}
 
-		public static function complete( $claim, $order_id ) {
-			if ( ! self::is_owned_claim( $claim ) ) {
+		public static function heartbeat( $claim ) {
+			$result = self::transition_owned(
+				$claim,
+				function ( $record ) {
+					$now                        = max( time(), absint( $record['updated_at'] ?? 0 ) + 1 );
+					$record['lease_expires_at'] = $now + self::PROCESSING_TTL;
+					$record['updated_at']       = $now;
+					return $record;
+				}
+			);
+			return $result;
+		}
+
+		public static function order_persisted( $claim, $order_id ) {
+			$order_id = absint( $order_id );
+			if ( $order_id <= 0 ) {
 				return false;
 			}
-			$record               = $claim['record'];
-			$record['status']     = 'completed';
-			$record['order_id']   = absint( $order_id );
-			$record['updated_at'] = time();
-			unset( $record['token'] );
-			return update_option( $claim['option_name'], $record, false );
+			$result = self::transition_owned(
+				$claim,
+				function ( $record ) use ( $order_id ) {
+					$record['status']           = self::STATUS_ORDER_PERSISTED;
+					$record['order_id']         = $order_id;
+					$record['lease_expires_at'] = time() + self::PROCESSING_TTL;
+					$record['updated_at']       = time();
+					return $record;
+				}
+			);
+			return $result;
+		}
+
+		public static function complete( $claim, $order_id ) {
+			$order_id = absint( $order_id );
+			if ( $order_id <= 0 ) {
+				return false;
+			}
+			$result = self::transition_owned(
+				$claim,
+				function ( $record ) use ( $order_id ) {
+					$record['status']           = self::STATUS_COMPLETED;
+					$record['order_id']         = $order_id;
+					$record['updated_at']       = time();
+					$record['lease_expires_at'] = 0;
+					unset( $record['token'], $record['lease_owner'] );
+					return $record;
+				}
+			);
+			return is_array( $result );
 		}
 
 		public static function release( $claim ) {
-			if ( ! self::is_owned_claim( $claim ) ) {
-				return false;
-			}
-			return self::delete_if_unchanged( $claim['option_name'], $claim['record'] );
+			$result = self::transition_owned(
+				$claim,
+				function ( $record ) {
+					$record['status']           = self::STATUS_FAILED_RETRYABLE;
+					$record['updated_at']       = time();
+					$record['lease_expires_at'] = 0;
+					return $record;
+				}
+			);
+			return is_array( $result );
+		}
+
+		public static function fail_terminal( $claim, $failure_code = '' ) {
+			$result = self::transition_owned(
+				$claim,
+				function ( $record ) use ( $failure_code ) {
+					$record['status']           = self::STATUS_FAILED_TERMINAL;
+					$record['failure_code']     = trim( (string) $failure_code );
+					$record['updated_at']       = time();
+					$record['lease_expires_at'] = 0;
+					return $record;
+				}
+			);
+			return is_array( $result );
 		}
 
 		private static function option_name( $customer_id, $order_uuid ) {
 			return self::OPTION_PREFIX . hash( 'sha256', absint( $customer_id ) . '|' . (string) $order_uuid );
 		}
 
-		private static function is_owned_claim( $claim ) {
-			if ( ! is_array( $claim ) || ( $claim['state'] ?? '' ) !== 'claimed' || empty( $claim['option_name'] ) || empty( $claim['token'] ) ) {
+		private static function claim_payload( $option_name, $record ) {
+			return array(
+				'state'         => 'claimed',
+				'option_name'   => $option_name,
+				'token'         => (string) ( $record['token'] ?? $record['lease_owner'] ?? '' ),
+				'fencing_token' => absint( $record['fencing_token'] ?? 0 ),
+				'record'        => $record,
+			);
+		}
+
+		private static function transition_owned( $claim, $mutator ) {
+			if ( ! is_array( $claim ) || empty( $claim['option_name'] ) || empty( $claim['token'] ) || ! is_callable( $mutator ) ) {
 				return false;
 			}
 			$stored = get_option( $claim['option_name'], array() );
-			return is_array( $stored )
-			&& ( $stored['status'] ?? '' ) === 'processing'
-			&& hash_equals( (string) ( $stored['token'] ?? '' ), (string) $claim['token'] );
+			if ( ! is_array( $stored ) ) {
+				return false;
+			}
+			$status = strtoupper( (string) ( $stored['status'] ?? '' ) );
+			if ( ! in_array( $status, array( self::STATUS_PROCESSING, self::STATUS_ORDER_PERSISTED ), true ) ) {
+				return false;
+			}
+			$stored_token = (string) ( $stored['token'] ?? $stored['lease_owner'] ?? '' );
+			if ( $stored_token === '' || ! hash_equals( $stored_token, (string) $claim['token'] ) ) {
+				return false;
+			}
+			if ( absint( $stored['fencing_token'] ?? 0 ) !== absint( $claim['fencing_token'] ?? 0 ) ) {
+				return false;
+			}
+			$lease_expires_at = absint( $stored['lease_expires_at'] ?? 0 );
+			if ( $status === self::STATUS_PROCESSING && $lease_expires_at > 0 && $lease_expires_at < time() ) {
+				return false;
+			}
+			$replacement = call_user_func( $mutator, $stored );
+			if ( ! is_array( $replacement ) || ! self::compare_and_swap( $claim['option_name'], $stored, $replacement ) ) {
+				return false;
+			}
+			return self::claim_payload( $claim['option_name'], $replacement );
 		}
 
-		private static function delete_if_unchanged( $option_name, $expected ) {
+		private static function compare_and_swap( $option_name, $expected, $replacement ) {
 			global $wpdb;
 			if ( ! isset( $wpdb ) || ! isset( $wpdb->options ) ) {
 				return false;
 			}
-			$serialized = function_exists( 'maybe_serialize' ) ? maybe_serialize( $expected ) : serialize( $expected );
-			$deleted    = $wpdb->query(
+			$expected_value    = function_exists( 'maybe_serialize' ) ? maybe_serialize( $expected ) : serialize( $expected );
+			$replacement_value = function_exists( 'maybe_serialize' ) ? maybe_serialize( $replacement ) : serialize( $replacement );
+			$updated           = $wpdb->query(
 				$wpdb->prepare(
-					"DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
+					"UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
+					$replacement_value,
 					$option_name,
-					$serialized
+					$expected_value
 				)
 			);
-			if ( $deleted ) {
+			if ( $updated === 1 ) {
 				wp_cache_delete( $option_name, 'options' );
 				return true;
 			}
