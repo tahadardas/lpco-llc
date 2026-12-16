@@ -53,8 +53,14 @@ if ( ! class_exists( 'DMS_Order_Service' ) ) {
 					return new WP_Error( 'invalid_idempotency_key', 'معرّف الطلب مفقود أو غير صالح.', array( 'status' => 400 ) );
 				}
 
+				$fingerprint        = DMS_Order_Idempotency_Store::fingerprint( $customer_id, $params );
+				$legacy_fingerprint = DMS_Order_Idempotency_Store::legacy_fingerprint( $customer_id, $params );
 				$existing_order = self::find_existing_order( $customer_id, $order_uuid );
 				if ( $existing_order ) {
+					$stored_fingerprint = trim( (string) $existing_order->get_meta( 'dms_idempotency_fingerprint', true ) );
+					if ( $stored_fingerprint !== '' && ! hash_equals( $stored_fingerprint, $fingerprint ) && ! hash_equals( $stored_fingerprint, $legacy_fingerprint ) ) {
+						return new WP_Error( 'idempotency_key_reused', 'تم استخدام معرّف الطلب نفسه مع محتوى مختلف.', array( 'status' => 409 ) );
+					}
 					return self::response( $existing_order, $order_uuid, true );
 				}
 
@@ -91,8 +97,7 @@ if ( ! class_exists( 'DMS_Order_Service' ) ) {
 					return $resolved_items;
 				}
 
-				$fingerprint = DMS_Order_Idempotency_Store::fingerprint( $customer_id, $params );
-				$claim       = DMS_Order_Idempotency_Store::claim( $customer_id, $order_uuid, $fingerprint );
+				$claim = DMS_Order_Idempotency_Store::claim( $customer_id, $order_uuid, $fingerprint, array( $legacy_fingerprint ) );
 				if ( is_wp_error( $claim ) ) {
 					return $claim;
 				}

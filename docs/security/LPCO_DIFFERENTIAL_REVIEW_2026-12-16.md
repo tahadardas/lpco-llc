@@ -139,6 +139,15 @@ The unscoped metadata originated in the initial catalogue implementation and was
 - **Blast radius:** server-side preflight for multi-line orders. No product balance, stock status, backorder setting, order item, cart cache or historical order is mutated by the aggregation pass.
 - **Verification:** tests prove duplicate lines and parent/variation lines cannot exceed shared stock, while the existing backorder allowance still permits the same order. Package conversion and pricing regressions remain green.
 
+## BIZ-04A — business-complete idempotency fingerprint
+
+- **Failure model:** a caller could reuse a customer-scoped UUID with a different address, note, variation selection or price snapshot and reach the existing-order response before any fingerprint comparison.
+- **Fix:** create the canonical business fingerprint before the existing-order lookup and require a match before replay. The hash now binds customer, currency, payment, normalized line identities/units/prices/attributes, billing, shipping, customer note and selected order metadata.
+- **Canonical behavior:** associative attribute order and equivalent numeric price formatting produce the same hash; every tested material business change produces a different hash.
+- **Legacy recovery:** the prior hash algorithm remains available only as an accepted compatibility candidate. Existing orders without a historical fingerprint are returned to prevent duplication. This intentionally prioritizes returning the original order over creating a second order when an old record cannot prove fields the old algorithm never captured.
+- **Blast radius:** UUID replay and reservation matching. UUID format, customer scoping, pricing preflight, Flutter pending-order UUID reuse and response fields are unchanged.
+- **Verification:** runtime tests cover same-payload replay, changed payload rejection, each newly bound field, canonical equivalence, cross-customer isolation and compatible legacy completion; source guards prove mismatch validation precedes the replay response.
+
 ## Analysis methodology
 
 - Strategy: surgical review of each completed P0 boundary against the fixed baseline.
