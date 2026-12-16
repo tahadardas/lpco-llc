@@ -9,9 +9,9 @@
 | Medium | 0 |
 | Low | 0 |
 
-**Overall risk:** Low for the reviewed SEC-01 change.
+**Overall risk:** Low for the reviewed SEC-01 through SEC-04 changes.
 
-**Recommendation:** Approve the SEC-01 change. The focused pricing, legacy callback, cache-isolation, V2 contract, syntax, and source-regression gates passed.
+**Recommendation:** Approve the completed SEC-01 through SEC-04 batches. Their focused authorization, compatibility, syntax, static-analysis, and regression gates passed.
 
 ## What changed
 
@@ -57,8 +57,18 @@ The unscoped metadata originated in the initial catalogue implementation and was
 - **Blast radius:** three member mutation callbacks. Read-only member listing and all unrelated administration modules are unchanged.
 - **Verification:** shop-manager/customer compatibility, administrator protection, mixed-role protection, native administrator capability, configured values, invalid values, unchanged legacy values, and callback source guards passed. PHPStan reports the same nine legacy findings as baseline and no new finding.
 
+## SEC-04 — warehouse object authorization
+
+- **Attacker model:** authenticated back-office staff member with valid administration access but assigned to only a subset of warehouses.
+- **Root cause:** order listing, detail and status changes already reused the warehouse filter, while dashboard statistics used unrestricted aggregate queries and a global cache; the App Orders invoice screen and its direct download handler checked only broad management capabilities.
+- **Fix:** all order-derived statistics now apply the existing warehouse meta-query before counting or summing. Scoped results use cache keys isolated by staff user ID and the normalized assigned warehouse set. The App Orders page and direct administrative invoice download use the same policy, and administrative invoice URLs are issued only after an object-scope check.
+- **Compatibility:** an empty warehouse assignment continues to mean unrestricted access exactly as before. Existing warehouse assignments are not modified. Customers retain access to their own invoices, and the existing short-lived invoice bearer-token flow remains unchanged.
+- **Performance:** unrestricted administrators retain the existing optimized SQL/WooCommerce aggregate path. Only warehouse-scoped monthly revenue is paged through bounded 100-order batches and cached for ten minutes.
+- **Blast radius:** dashboard order statistics and administrative invoice surfaces. Customer ordering, order distribution, product exports, and non-order statistics are unchanged.
+- **Verification:** allowed and foreign warehouse orders, manager invoice access, customer ownership, per-staff cache isolation, scoped query construction, App Orders query scope, and direct download guards are covered by the new regression suite.
+
 ## Analysis methodology
 
-- Strategy: surgical review of the P0 pricing-data boundary.
-- Techniques: baseline diff, git blame, caller search, Flutter compatibility inspection, attacker modeling, and focused regression tests.
-- Limitation: this report covers SEC-01 only; later closure batches will be reviewed separately.
+- Strategy: surgical review of each completed P0 boundary against the fixed baseline.
+- Techniques: baseline diff, caller and endpoint search, business-compatibility inspection, attacker modeling, focused runtime/source regressions, PHP syntax, and PHPStan baseline comparison.
+- Limitation: this report currently covers SEC-01 through SEC-04; later closure batches will be appended after their own gates pass.

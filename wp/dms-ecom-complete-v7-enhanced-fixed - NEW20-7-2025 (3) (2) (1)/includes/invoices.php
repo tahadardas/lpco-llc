@@ -136,6 +136,17 @@ function dms_invoice_current_user_can_manage() {
 }
 }
 
+if (!function_exists('dms_invoice_manager_can_access_order')) {
+function dms_invoice_manager_can_access_order($order) {
+    if (!$order instanceof WC_Order || !dms_invoice_current_user_can_manage()) {
+        return false;
+    }
+
+    return !function_exists('dms_admin_order_matches_warehouse')
+        || dms_admin_order_matches_warehouse($order, '');
+}
+}
+
 function dms_invoice_permission(WP_REST_Request $request) {
     $order_id = intval($request->get_param('order_id'));
     if ($order_id <= 0) {
@@ -156,7 +167,9 @@ function dms_invoice_permission(WP_REST_Request $request) {
 
     $current_user = get_current_user_id();
     $is_owner = $current_user && intval($order->get_customer_id()) === $current_user;
-    $has_cap = function_exists('dms_invoice_current_user_can_manage') ? dms_invoice_current_user_can_manage() : current_user_can('manage_woocommerce');
+    $has_cap = function_exists('dms_invoice_manager_can_access_order')
+        ? dms_invoice_manager_can_access_order($order)
+        : current_user_can('manage_woocommerce');
     if ($is_owner || $has_cap) {
         return true;
     }
@@ -985,7 +998,9 @@ function dms_invoice_rest_download(WP_REST_Request $request) {
 
     $current_user = get_current_user_id();
     $is_owner = $current_user && intval($order->get_customer_id()) === $current_user;
-    $has_cap = function_exists('dms_invoice_current_user_can_manage') ? dms_invoice_current_user_can_manage() : current_user_can('manage_woocommerce');
+    $has_cap = function_exists('dms_invoice_manager_can_access_order')
+        ? dms_invoice_manager_can_access_order($order)
+        : current_user_can('manage_woocommerce');
 
     $token_valid = dms_invoice_validate_token($order, $token);
     if (!$token_valid && !$is_owner && !$has_cap) {
@@ -1017,13 +1032,27 @@ function dms_app_orders_admin_page() {
         wp_die(__('Unauthorized', 'dms'));
     }
 
-    $orders = wc_get_orders(array(
+    $order_query = array(
         'limit' => 50,
         'orderby' => 'date',
         'order' => 'DESC',
-        'meta_key' => 'dms_order_source',
-        'meta_value' => 'app'
-    ));
+        'meta_query' => array(
+            array(
+                'key' => 'dms_order_source',
+                'value' => 'app',
+            ),
+        ),
+    );
+    $allowed_warehouses = function_exists('dms_admin_allowed_warehouses_for_current_user')
+        ? dms_admin_allowed_warehouses_for_current_user()
+        : array();
+    $warehouse_scope = function_exists('dms_admin_order_query_warehouse_meta')
+        ? dms_admin_order_query_warehouse_meta('', $allowed_warehouses)
+        : array();
+    if (!empty($warehouse_scope)) {
+        $order_query['meta_query'] = array_merge($order_query['meta_query'], $warehouse_scope);
+    }
+    $orders = wc_get_orders($order_query);
     ?>
     <div class="wrap">
         <h1>طلبات التطبيق</h1>
@@ -1086,6 +1115,11 @@ function dms_invoice_admin_download_handler() {
         wp_die(__('Unauthorized', 'dms'));
     }
     check_admin_referer('dms_download_invoice_' . $order_id);
+
+    $order = wc_get_order($order_id);
+    if (!$order || (function_exists('dms_invoice_manager_can_access_order') && !dms_invoice_manager_can_access_order($order))) {
+        wp_die(__('Unauthorized', 'dms'));
+    }
 
     $pdf = dms_invoice_generate_pdf($order_id, true);
     if (is_wp_error($pdf)) {

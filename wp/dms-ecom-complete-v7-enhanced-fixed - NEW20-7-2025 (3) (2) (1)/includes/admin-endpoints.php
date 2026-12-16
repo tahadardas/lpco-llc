@@ -719,12 +719,91 @@ if (!function_exists('dms_admin_get_capabilities')) {
     }
 }
 
+if (!function_exists('dms_admin_stats_cache_key')) {
+    function dms_admin_stats_cache_key($allowed_warehouses) {
+        $allowed_warehouses = array_values(array_unique(array_filter(array_map('strval', (array) $allowed_warehouses))));
+        if (empty($allowed_warehouses)) {
+            return 'dms_admin_stats_cache';
+        }
+
+        sort($allowed_warehouses, SORT_STRING);
+        return 'dms_admin_stats_cache_u' . get_current_user_id() . '_' . substr(md5(implode('|', $allowed_warehouses)), 0, 12);
+    }
+}
+
+if (!function_exists('dms_admin_stats_scoped_query_args')) {
+    function dms_admin_stats_scoped_query_args($args, $allowed_warehouses) {
+        $scope = function_exists('dms_admin_order_query_warehouse_meta')
+            ? dms_admin_order_query_warehouse_meta('', $allowed_warehouses)
+            : array();
+        if (!empty($scope)) {
+            $args['meta_query'] = $scope;
+        }
+        return $args;
+    }
+}
+
+if (!function_exists('dms_admin_stats_scoped_count')) {
+    function dms_admin_stats_scoped_count($args, $allowed_warehouses) {
+        $args = dms_admin_stats_scoped_query_args(array_merge($args, array(
+            'limit' => 1,
+            'page' => 1,
+            'paginate' => true,
+            'return' => 'ids',
+        )), $allowed_warehouses);
+        $result = wc_get_orders($args);
+        return is_object($result) && isset($result->total) ? intval($result->total) : 0;
+    }
+}
+
+if (!function_exists('dms_admin_stats_scoped_month_totals')) {
+    function dms_admin_stats_scoped_month_totals($statuses, $month_start, $allowed_warehouses) {
+        $orders_count = 0;
+        $revenue = 0.0;
+        $page = 1;
+        $max_pages = 1;
+
+        do {
+            $args = dms_admin_stats_scoped_query_args(array(
+                'limit' => 100,
+                'page' => $page,
+                'paginate' => true,
+                'status' => $statuses,
+                'return' => 'objects',
+                'date_created' => $month_start . '...' . current_time('Y-m-d H:i:s'),
+                'orderby' => 'date',
+                'order' => 'DESC',
+            ), $allowed_warehouses);
+            $result = wc_get_orders($args);
+            $orders = is_object($result) && isset($result->orders) ? (array) $result->orders : array();
+            foreach ($orders as $order) {
+                if ($order instanceof WC_Order) {
+                    $revenue += (float) $order->get_total();
+                }
+            }
+            $orders_count += count($orders);
+            $max_pages = is_object($result) && isset($result->max_num_pages)
+                ? max(1, intval($result->max_num_pages))
+                : 1;
+            $page++;
+        } while ($page <= $max_pages);
+
+        return array(
+            'count' => $orders_count,
+            'revenue' => $revenue,
+        );
+    }
+}
+
 if (!function_exists('dms_admin_calculate_stats')) {
     /**
      * Helper to calculate dashboard statistics - Optimized for high performance and low memory
      */
     function dms_admin_calculate_stats($force_refresh = false) {
-        $cache_key = 'dms_admin_stats_cache';
+        $allowed_warehouses = function_exists('dms_admin_allowed_warehouses_for_current_user')
+            ? dms_admin_allowed_warehouses_for_current_user()
+            : array();
+        $cache_key = dms_admin_stats_cache_key($allowed_warehouses);
         $force_refresh = (bool) $force_refresh;
         $cached = $force_refresh ? false : get_transient($cache_key);
         if (!$force_refresh && $cached !== false && is_array($cached)) {
@@ -744,17 +823,25 @@ if (!function_exists('dms_admin_calculate_stats')) {
             $month_start = current_time('Y-m-01');
 
             // 1. Efficient Counts using built-in WC counts (cached)
-            $pending_count = function_exists('wc_orders_count') ? intval(wc_orders_count('pending')) : 0;
-            $completed_count = function_exists('wc_orders_count') ? intval(wc_orders_count('completed')) : 0;
+            $pending_count = !empty($allowed_warehouses)
+                ? dms_admin_stats_scoped_count(array('status' => array('pending')), $allowed_warehouses)
+                : (function_exists('wc_orders_count') ? intval(wc_orders_count('pending')) : 0);
+            $completed_count = !empty($allowed_warehouses)
+                ? dms_admin_stats_scoped_count(array('status' => array('completed')), $allowed_warehouses)
+                : (function_exists('wc_orders_count') ? intval(wc_orders_count('completed')) : 0);
             $total_customers = count_users()['avail_roles']['customer'] ?? 0;
 
             // 2. Today's Orders (Count only IDs - very light)
-            $today_orders_count = count(wc_get_orders(array(
-                'limit' => 1000, // Safety limit
+            $today_query = array(
                 'status' => $statuses,
-                'return' => 'ids',
                 'date_created' => $today . '...' . $today,
-            )));
+            );
+            $today_orders_count = !empty($allowed_warehouses)
+                ? dms_admin_stats_scoped_count($today_query, $allowed_warehouses)
+                : count(wc_get_orders(array_merge($today_query, array(
+                    'limit' => 1000, // Safety limit for unrestricted legacy dashboards.
+                    'return' => 'ids',
+                ))));
 
             // 3. Status list for SQL
             $status_list = "'" . implode("','", $statuses) . "'";
@@ -772,7 +859,11 @@ if (!function_exists('dms_admin_calculate_stats')) {
                 $hpos_enabled = \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
             }
 
-            if ($hpos_enabled) {
+            if (!empty($allowed_warehouses)) {
+                $month_totals = dms_admin_stats_scoped_month_totals($statuses, $month_start, $allowed_warehouses);
+                $orders_month = intval($month_totals['count']);
+                $revenue_month = floatval($month_totals['revenue']);
+            } elseif ($hpos_enabled) {
                 // HPOS Query (using wc_orders table)
                 $order_table = $wpdb->prefix . 'wc_orders';
                 $rev_data = $wpdb->get_row($wpdb->prepare("
@@ -800,13 +891,14 @@ if (!function_exists('dms_admin_calculate_stats')) {
 
             // 4. Latest data (Limited to small numbers)
             $latest_orders = array();
-            foreach (wc_get_orders(array(
+            $latest_order_args = dms_admin_stats_scoped_query_args(array(
                 'limit' => 5,
                 'status' => $statuses,
                 'orderby' => 'date',
                 'order' => 'DESC',
                 'return' => 'objects',
-            )) as $order) {
+            ), $allowed_warehouses);
+            foreach (wc_get_orders($latest_order_args) as $order) {
                 $latest_orders[] = dms_admin_order_summary_payload($order);
             }
 
@@ -1236,6 +1328,10 @@ if (!function_exists('dms_admin_get_orders')) {
 if (!function_exists('dms_admin_order_invoice_url')) {
     function dms_admin_order_invoice_url($order_id) {
         if (!function_exists('dms_invoice_issue_token') || !function_exists('dms_invoice_get_download_url')) {
+            return '';
+        }
+        $order = wc_get_order((int) $order_id);
+        if (!$order || (function_exists('dms_admin_order_matches_warehouse') && !dms_admin_order_matches_warehouse($order, ''))) {
             return '';
         }
         $token = dms_invoice_issue_token((int) $order_id, DAY_IN_SECONDS);
