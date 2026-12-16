@@ -9,9 +9,9 @@
 | Medium | 0 |
 | Low | 0 |
 
-**Overall risk:** Low for the reviewed SEC-01 through SEC-06 changes.
+**Overall risk:** Low for the reviewed SEC-01 through SEC-07 changes.
 
-**Recommendation:** Approve the completed SEC-01 through SEC-06 batches. Their focused authorization, compatibility, syntax, static-analysis, and regression gates passed.
+**Recommendation:** Approve the completed SEC-01 through SEC-07 batches. Their focused authorization, compatibility, syntax, static-analysis, and regression gates passed.
 
 ## What changed
 
@@ -86,8 +86,17 @@ The unscoped metadata originated in the initial catalogue implementation and was
 - **Storage boundary:** upload and delivery resolve the actual private directory, reject a symlink or configured location inside either WordPress ABSPATH or the server document root, and reject sibling-prefix/path traversal attempts.
 - **Verification:** runtime tests prove the allowed user can read a linked asset, a second user cannot, and an unlinked asset is denied. Physical path containment, native WordPress leak guards, no-store headers, service PHP syntax, all 19 DMS CLI suites, and focused PHPStan baseline comparison passed with no new finding.
 
+## SEC-07 — precise account-data cleanup
+
+- **Attacker/failure model:** deleting one saved customer account whose scope is a prefix of another account's scope, or encountering a damaged offline queue record during that deletion.
+- **Root cause:** Hive keys and the malformed-JSON fallback used `contains(scope)`. The scope `user_12` therefore matched `user_123`, `user_1234`, and arbitrary payload text.
+- **Fix:** local cleanup recognizes only documented keys in the `<known prefix>::<exact user scope>[::<suffix>]` shape. Queue ownership is determined only from successfully decoded JSON whose `user_scope` exactly equals the deleted scope. A damaged record is retained for recovery rather than guessed from text.
+- **Compatibility and migration:** all current and legacy key formats remain unchanged, so no schema migration is necessary. App upgrades do not invoke deletion and do not clear carts, saved products, cached orders, or pending operations. Explicit deletion still removes only the selected account's records.
+- **Blast radius:** the account-scoped deletion helper and its sync-queue ownership check. Normal reads, writes, synchronisation, guest data, and session authentication are unchanged.
+- **Verification:** tests cover every current scoped-key prefix, the exact `user_12`/`user_123`/`user_1234` boundary, misleading suffix values, malformed keys, guest scope, exact queue ownership, and corrupted payload retention. Focused Flutter analysis reports no issue.
+
 ## Analysis methodology
 
 - Strategy: surgical review of each completed P0 boundary against the fixed baseline.
 - Techniques: baseline diff, caller and endpoint search, business-compatibility inspection, attacker modeling, focused runtime/source regressions, PHP syntax, and PHPStan baseline comparison.
-- Limitation: this report currently covers SEC-01 through SEC-06; later closure batches will be appended after their own gates pass. Public files intentionally retained in the historical WordPress media library remain governed by the web server; customer-private uploads must use the existing outside-web-root managed-content workflow.
+- Limitation: this report currently covers SEC-01 through SEC-07; later closure batches will be appended after their own gates pass. Public files intentionally retained in the historical WordPress media library remain governed by the web server; customer-private uploads must use the existing outside-web-root managed-content workflow.

@@ -41,6 +41,30 @@ class StorageService {
   static const String _recentSearchesKey = 'terms';
   static const String _sessionMetaKey = 'session_metadata';
   static const String _schemaVersionKey = 'schema_version';
+  static const Set<String> _userScopedKeyPrefixes = <String>{
+    'app_lock',
+    'b',
+    'c',
+    'cart',
+    'catalog',
+    'catalog_changes',
+    'home_layout',
+    'idx_b_all',
+    'idx_c_all',
+    'idx_p_all',
+    'idx_p_brand',
+    'idx_p_brand_order',
+    'idx_p_cat',
+    'idx_p_feat',
+    'idx_s',
+    'idx_s_all',
+    'o_keys',
+    'o_rec',
+    'orders',
+    'p',
+    'p_ids',
+    'terms',
+  };
 
   Future<void> init() async {
     if (_initialized) {
@@ -210,23 +234,23 @@ class StorageService {
     }
 
     await Future.wait<dynamic>(<Future<dynamic>>[
-      _deleteBoxKeysContaining(cartBox, scope),
-      _deleteBoxKeysContaining(behaviorBox, scope),
-      _deleteBoxKeysContaining(settingsBox, scope),
-      _deleteBoxKeysContaining(recentSearchesBox, scope),
-      _deleteBoxKeysContaining(catalogBox, scope),
-      _deleteBoxKeysContaining(ordersBox, scope),
-      _deleteBoxKeysContaining(syncMetaBox, scope),
-      _deleteBoxKeysContaining(searchIndexBox, scope),
+      _deleteBoxKeysForScope(cartBox, scope),
+      _deleteBoxKeysForScope(behaviorBox, scope),
+      _deleteBoxKeysForScope(settingsBox, scope),
+      _deleteBoxKeysForScope(recentSearchesBox, scope),
+      _deleteBoxKeysForScope(catalogBox, scope),
+      _deleteBoxKeysForScope(ordersBox, scope),
+      _deleteBoxKeysForScope(syncMetaBox, scope),
+      _deleteBoxKeysForScope(searchIndexBox, scope),
       sharedPreferences.remove('$_savedProductsPrefix$scope'),
       clearLastRouteState(),
     ]);
     await _clearSyncQueueForScope(scope);
   }
 
-  Future<void> _deleteBoxKeysContaining(Box box, String scope) async {
+  Future<void> _deleteBoxKeysForScope(Box box, String scope) async {
     final matchingKeys = box.keys
-        .where((key) => key is String && key.contains(scope))
+        .where((key) => userScopedKeyBelongsToScope(key, scope))
         .toList(growable: false);
     if (matchingKeys.isNotEmpty) {
       await box.deleteAll(matchingKeys);
@@ -245,16 +269,7 @@ class StorageService {
       final id = rawId.toString();
       final key = 'sq_item::$id';
       final raw = syncQueueBox.get(key);
-      var belongsToDeletedUser = false;
-      if (raw is String && raw.isNotEmpty) {
-        try {
-          final decoded = jsonDecode(raw);
-          belongsToDeletedUser =
-              decoded is Map && decoded['user_scope']?.toString() == scope;
-        } catch (_) {
-          belongsToDeletedUser = raw.contains(scope);
-        }
-      }
+      final belongsToDeletedUser = syncQueuePayloadBelongsToScope(raw, scope);
 
       if (belongsToDeletedUser) {
         await syncQueueBox.delete(key);
@@ -263,6 +278,48 @@ class StorageService {
       }
     }
     await syncQueueBox.put(indexKey, remaining);
+  }
+
+  /// Matches only the documented `<prefix>::<user scope>[::<suffix>]` shape.
+  ///
+  /// A substring comparison is unsafe because `user_12` is also contained in
+  /// `user_123` and `user_1234`.
+  static bool userScopedKeyBelongsToScope(Object? key, String userScope) {
+    if (key is! String) return false;
+
+    final scope = userScope.trim();
+    if (scope.isEmpty || scope == 'guest') return false;
+
+    final separatorIndex = key.indexOf('::');
+    if (separatorIndex <= 0) return false;
+
+    final prefix = key.substring(0, separatorIndex);
+    if (!_userScopedKeyPrefixes.contains(prefix)) return false;
+
+    final scopeStart = separatorIndex + 2;
+    final scopeEnd = key.indexOf('::', scopeStart);
+    final storedScope = scopeEnd == -1
+        ? key.substring(scopeStart)
+        : key.substring(scopeStart, scopeEnd);
+    return storedScope == scope;
+  }
+
+  /// Invalid queue records are retained for recovery instead of being deleted
+  /// using an ambiguous substring match.
+  static bool syncQueuePayloadBelongsToScope(
+    Object? rawPayload,
+    String userScope,
+  ) {
+    final scope = userScope.trim();
+    if (scope.isEmpty || scope == 'guest') return false;
+    if (rawPayload is! String || rawPayload.isEmpty) return false;
+
+    try {
+      final decoded = jsonDecode(rawPayload);
+      return decoded is Map && decoded['user_scope']?.toString() == scope;
+    } catch (_) {
+      return false;
+    }
   }
 
   List<int> getSavedProductIds(String userScope) {
