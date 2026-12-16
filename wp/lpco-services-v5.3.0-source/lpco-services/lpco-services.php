@@ -373,9 +373,30 @@ function lpco50_local_asset_path($url){
  }
  return null;
 }
+function lpco50_paths_equal($first,$second){
+ $first=rtrim(wp_normalize_path((string)$first),'/');$second=rtrim(wp_normalize_path((string)$second),'/');
+ if(DIRECTORY_SEPARATOR==='\\'){$first=strtolower($first);$second=strtolower($second);}
+ return $first!==''&&hash_equals($first,$second);
+}
+function lpco50_legacy_asset_reference($url,$user_id=0){
+ $requested_path=lpco50_local_asset_path($url);if(!$requested_path)return null;
+ $user_id=$user_id?absint($user_id):get_current_user_id();if(!$user_id)return null;
+ $config=lpco4_config();lpco_acl_prime_rules('page',array_keys($config));
+ foreach($config as $key=>$unused){
+  if($key==='services'||!lpco_acl_can_view_page($key,$user_id))continue;
+  $entry=lpco50_public_page($key);if(!$entry)continue;
+  $html=lpco50_editor_html($entry['post']->post_content);$cards=lpco50_cards(lpco45_data($key));
+  foreach(lpco50_assets($html,$cards) as $asset){
+   $candidate_path=lpco50_local_asset_path($asset['url']??'');
+   if($candidate_path&&lpco50_paths_equal($candidate_path,$requested_path))return ['page_key'=>$key,'path'=>$requested_path,'asset'=>$asset];
+  }
+ }
+ return null;
+}
 function lpco50_asset(WP_REST_Request $request){
- $url=(string)$request->get_param('url');$path=lpco50_local_asset_path($url);
- if(!$path)return new WP_Error('lpco_asset_not_found','الملف غير متاح.',['status'=>404]);
+ $url=(string)$request->get_param('url');$reference=lpco50_legacy_asset_reference($url);
+ if(!$reference)return new WP_Error('lpco_asset_not_found','الملف غير متاح.',['status'=>404]);
+ $path=$reference['path'];
  $size=filesize($path);if($size===false||$size>20*1024*1024)return new WP_Error('lpco_asset_large','حجم الملف غير مدعوم.',['status'=>413]);
  $bytes=file_get_contents($path);if($bytes===false)return new WP_Error('lpco_asset_read','تعذر قراءة الملف.',['status'=>500]);
  $type=wp_check_filetype($path);$mime=$type['type']?:'application/octet-stream';

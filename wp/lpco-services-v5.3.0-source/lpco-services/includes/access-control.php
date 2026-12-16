@@ -94,6 +94,22 @@ function lpco_acl_private_root() {
     return wp_normalize_path(dirname(ABSPATH) . '/lpco-services-private');
 }
 
+function lpco_acl_path_is_within($path, $root, $allow_root = true) {
+    $path = rtrim(wp_normalize_path((string) $path), '/');
+    $root = rtrim(wp_normalize_path((string) $root), '/');
+    if ($path === '' || $root === '') {
+        return false;
+    }
+    if (DIRECTORY_SEPARATOR === '\\') {
+        $path = strtolower($path);
+        $root = strtolower($root);
+    }
+    if ($path === $root) {
+        return (bool) $allow_root;
+    }
+    return strpos($path . '/', $root . '/') === 0;
+}
+
 function lpco_acl_prepare_private_storage() {
     $root = lpco_acl_private_root();
     if (!is_dir($root) && !wp_mkdir_p($root)) {
@@ -114,15 +130,16 @@ function lpco_acl_prepare_private_storage() {
 }
 
 function lpco_acl_private_storage_is_secure() {
-    $root = wp_normalize_path(lpco_acl_private_root());
-    $web_root = wp_normalize_path(untrailingslashit(ABSPATH));
-    if (strpos($root . '/', $web_root . '/') === 0) {
+    $root = realpath(lpco_acl_private_root());
+    if ($root === false) {
         return false;
     }
-    $document_root = isset($_SERVER['DOCUMENT_ROOT'])
-        ? wp_normalize_path(untrailingslashit((string) $_SERVER['DOCUMENT_ROOT']))
-        : '';
-    return $document_root === '' || strpos($root . '/', $document_root . '/') !== 0;
+    $web_root = realpath(untrailingslashit(ABSPATH));
+    if ($web_root !== false && lpco_acl_path_is_within($root, $web_root)) {
+        return false;
+    }
+    $document_root = isset($_SERVER['DOCUMENT_ROOT']) ? realpath((string) $_SERVER['DOCUMENT_ROOT']) : false;
+    return $document_root === false || !lpco_acl_path_is_within($root, $document_root);
 }
 
 function lpco_acl_touch_revision() {
@@ -930,7 +947,11 @@ function lpco_acl_private_asset_response(WP_REST_Request $request) {
     if (!$asset || !lpco_acl_can_view_asset($asset['id'])) {
         return new WP_Error('lpco_asset_not_found', 'الملف غير متاح.', array('status' => 404));
     }
-    return new WP_REST_Response(array('_lpco_private_asset' => $asset['asset_uuid'], 'download' => $request->get_param('download') ? 1 : 0), 200);
+    $response = new WP_REST_Response(array('_lpco_private_asset' => $asset['asset_uuid'], 'download' => $request->get_param('download') ? 1 : 0), 200);
+    $response->header('Cache-Control', 'private, no-store, no-cache, must-revalidate, max-age=0');
+    $response->header('Pragma', 'no-cache');
+    $response->header('Vary', 'Authorization, Cookie');
+    return $response;
 }
 
 add_action('rest_api_init', function () {
@@ -954,16 +975,30 @@ add_filter('rest_pre_serve_request', function ($served, $result) {
         status_header(404);
         return true;
     }
-    $root = realpath(lpco_acl_private_root());
-    $path = realpath(lpco_acl_private_root() . '/' . ltrim($asset['relative_path'], '/'));
-    if (!$root || !$path || strpos(wp_normalize_path($path), wp_normalize_path($root) . '/') !== 0 || !is_file($path)) {
+    if (!lpco_acl_private_storage_is_secure()) {
         status_header(404);
         return true;
     }
-    $size  = (int) filesize($path);
+    $root = realpath(lpco_acl_private_root());
+    $path = realpath(lpco_acl_private_root() . '/' . ltrim($asset['relative_path'], '/'));
+    if (!$root || !$path || !lpco_acl_path_is_within($path, $root, false) || !is_file($path)) {
+        status_header(404);
+        return true;
+    }
+    $filesize = filesize($path);
+    if ($filesize === false || $filesize < 1) {
+        status_header(404);
+        return true;
+    }
+    $size  = (int) $filesize;
     $start = 0;
     $end   = max(0, $size - 1);
     $status = 200;
+    header('Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0');
+    header('Pragma: no-cache');
+    header('Expires: 0');
+    header('Vary: Authorization, Cookie');
+    header('X-Content-Type-Options: nosniff');
     $range = isset($_SERVER['HTTP_RANGE']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_RANGE'])) : '';
     if ($range && preg_match('/^bytes=(\d*)-(\d*)$/', $range, $matches)) {
         if ($matches[1] === '' && $matches[2] === '') {
@@ -995,10 +1030,6 @@ add_filter('rest_pre_serve_request', function ($served, $result) {
     header('Content-Type: ' . $asset['mime_type']);
     header('Content-Length: ' . (($end - $start) + 1));
     header('Accept-Ranges: bytes');
-    header('Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0');
-    header('Pragma: no-cache');
-    header('Vary: Authorization, Cookie');
-    header('X-Content-Type-Options: nosniff');
     if ($status === 206) {
         header('Content-Range: bytes ' . $start . '-' . $end . '/' . $size);
     }
@@ -1022,24 +1053,119 @@ add_filter('rest_pre_serve_request', function ($served, $result) {
     return true;
 }, 10, 2);
 
+function lpco_acl_service_page_key_from_id($post_id) {
+    $post_id = absint($post_id);
+    foreach ((array) get_option('lpco2_pages', array()) as $key => $page_id) {
+        if ($post_id && absint($page_id) === $post_id) {
+            return sanitize_key($key);
+        }
+    }
+    return '';
+}
+
+function lpco_acl_can_view_service_page_id($post_id, $user_id = 0) {
+    $page_key = lpco_acl_service_page_key_from_id($post_id);
+    if ($page_key === '') {
+        return true;
+    }
+    $user_id = $user_id ? absint($user_id) : get_current_user_id();
+    if (!$user_id) {
+        return false;
+    }
+    return $page_key === 'services' || lpco_acl_can_view_page($page_key, $user_id);
+}
+
+function lpco_acl_denied_service_page_ids($user_id = 0) {
+    $user_id = $user_id ? absint($user_id) : get_current_user_id();
+    $denied = array();
+    foreach ((array) get_option('lpco2_pages', array()) as $key => $page_id) {
+        $page_id = absint($page_id);
+        if ($page_id && !lpco_acl_can_view_service_page_id($page_id, $user_id)) {
+            $denied[] = $page_id;
+        }
+    }
+    return array_values(array_unique($denied));
+}
+
+function lpco_acl_mark_private_response() {
+    if (!defined('DONOTCACHEPAGE')) {
+        define('DONOTCACHEPAGE', true);
+    }
+    nocache_headers();
+    header('Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0');
+    header('Vary: Authorization, Cookie', false);
+}
+
+add_filter('rest_page_query', function ($args) {
+    $denied = lpco_acl_denied_service_page_ids();
+    if ($denied) {
+        $args['post__not_in'] = array_values(array_unique(array_merge((array) ($args['post__not_in'] ?? array()), $denied)));
+    }
+    return $args;
+});
+
+add_filter('rest_prepare_page', function ($response, $post) {
+    if (!isset($post->ID) || lpco_acl_can_view_service_page_id($post->ID)) {
+        if ($response instanceof WP_REST_Response && isset($post->ID) && lpco_acl_service_page_key_from_id($post->ID) !== '') {
+            $response->header('Cache-Control', 'private, no-store, no-cache, must-revalidate, max-age=0');
+            $response->header('Vary', 'Authorization, Cookie');
+        }
+        return $response;
+    }
+    return new WP_Error('lpco_service_not_found', 'صفحة الخدمة غير متاحة.', array('status' => 404));
+}, 10, 2);
+
+add_action('pre_get_posts', function ($query) {
+    if (!is_object($query) || is_admin() || (!method_exists($query, 'is_search') && !method_exists($query, 'is_feed'))) {
+        return;
+    }
+    $is_search = method_exists($query, 'is_search') && $query->is_search();
+    $is_feed = method_exists($query, 'is_feed') && $query->is_feed();
+    if (!$is_search && !$is_feed) {
+        return;
+    }
+    $denied = lpco_acl_denied_service_page_ids();
+    if ($denied) {
+        $query->set('post__not_in', array_values(array_unique(array_merge((array) $query->get('post__not_in'), $denied))));
+    }
+});
+
+add_filter('wp_sitemaps_posts_query_args', function ($args, $post_type) {
+    if ($post_type !== 'page') {
+        return $args;
+    }
+    $service_page_ids = array_values(array_filter(array_map('absint', (array) get_option('lpco2_pages', array()))));
+    if ($service_page_ids) {
+        $args['post__not_in'] = array_values(array_unique(array_merge((array) ($args['post__not_in'] ?? array()), $service_page_ids)));
+    }
+    return $args;
+}, 10, 2);
+
+add_filter('oembed_response_data', function ($data, $post) {
+    if (isset($post->ID) && !lpco_acl_can_view_service_page_id($post->ID)) {
+        return array();
+    }
+    return $data;
+}, 10, 2);
+
 add_action('template_redirect', function () {
     if (is_admin() || !is_page()) {
         return;
     }
-    $ids = array_map('absint', (array) get_option('lpco2_pages', array()));
-    $key = array_search(get_queried_object_id(), $ids, true);
-    if ($key === false) {
+    $post_id = get_queried_object_id();
+    $key = lpco_acl_service_page_key_from_id($post_id);
+    if ($key === '') {
         return;
     }
+    lpco_acl_mark_private_response();
     if (!get_current_user_id()) {
         auth_redirect();
         exit;
     }
-    if ($key !== 'services' && !lpco_acl_can_view_page($key)) {
+    if (!lpco_acl_can_view_service_page_id($post_id)) {
         global $wp_query;
         $wp_query->set_404();
         status_header(404);
-        nocache_headers();
     }
 }, 1);
 

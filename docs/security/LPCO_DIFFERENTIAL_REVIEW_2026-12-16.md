@@ -9,9 +9,9 @@
 | Medium | 0 |
 | Low | 0 |
 
-**Overall risk:** Low for the reviewed SEC-01 through SEC-05 changes.
+**Overall risk:** Low for the reviewed SEC-01 through SEC-06 changes.
 
-**Recommendation:** Approve the completed SEC-01 through SEC-05 batches. Their focused authorization, compatibility, syntax, static-analysis, and regression gates passed.
+**Recommendation:** Approve the completed SEC-01 through SEC-06 batches. Their focused authorization, compatibility, syntax, static-analysis, and regression gates passed.
 
 ## What changed
 
@@ -76,8 +76,18 @@ The unscoped metadata originated in the initial catalogue implementation and was
 - **Security boundary:** wildcard origins, opaque `null`, non-HTTP schemes, credential-bearing URLs, malformed/header-injection values, and arbitrary domains are rejected. Credentials are emitted only with an exact approved origin.
 - **Verification:** runtime tests cover canonicalization, production/www/local/configured origins, arbitrary origins, opaque origins, invalid schemes, header injection, replacement of the WordPress reflector, and absence of direct raw-origin reflection. All 19 plugin CLI suites pass; focused PHPStan has the same four legacy findings as baseline and no new finding.
 
+## SEC-06 — customer-service page and asset isolation
+
+- **Attacker model:** an authenticated customer trying another customer's protected document UUID, supplying a known public upload URL to the legacy asset adapter, or reading a denied service page through native WordPress REST/search/feed/embed surfaces.
+- **Root cause:** `protected-assets` already tied an asset to an enabled item and evaluated page plus item ACLs, but the compatibility `/asset` route checked only whether a URL resolved to any local upload/plugin file. Native WordPress page endpoints were not coupled to the service ACL. Private-directory string checks did not resolve symlinks before comparing web-root boundaries.
+- **Fix:** the legacy route now resolves the requested physical file and serves it only if the same file is referenced by a published service page visible to the current member. Managed private assets retain the existing protected route and now revalidate secure outside-web-root storage plus strict realpath containment at delivery time. Native page collection/detail REST, search, feeds, oEmbed and sitemaps exclude denied content, while allowed service pages and binary responses opt out of public caching.
+- **ACL integrity:** asset access still requires an enabled database item whose page rule and item rule both allow the same WordPress User ID. No ACL mode, beneficiary list, page order or document record is modified.
+- **Compatibility:** authorized members continue receiving the existing legacy base64 response shape and protected binary URLs. HTTP Range, inline/download disposition, PDF/image/Word MIME handling and the `protected-assets` route remain intact.
+- **Storage boundary:** upload and delivery resolve the actual private directory, reject a symlink or configured location inside either WordPress ABSPATH or the server document root, and reject sibling-prefix/path traversal attempts.
+- **Verification:** runtime tests prove the allowed user can read a linked asset, a second user cannot, and an unlinked asset is denied. Physical path containment, native WordPress leak guards, no-store headers, service PHP syntax, all 19 DMS CLI suites, and focused PHPStan baseline comparison passed with no new finding.
+
 ## Analysis methodology
 
 - Strategy: surgical review of each completed P0 boundary against the fixed baseline.
 - Techniques: baseline diff, caller and endpoint search, business-compatibility inspection, attacker modeling, focused runtime/source regressions, PHP syntax, and PHPStan baseline comparison.
-- Limitation: this report currently covers SEC-01 through SEC-05; later closure batches will be appended after their own gates pass.
+- Limitation: this report currently covers SEC-01 through SEC-06; later closure batches will be appended after their own gates pass. Public files intentionally retained in the historical WordPress media library remain governed by the web server; customer-private uploads must use the existing outside-web-root managed-content workflow.
