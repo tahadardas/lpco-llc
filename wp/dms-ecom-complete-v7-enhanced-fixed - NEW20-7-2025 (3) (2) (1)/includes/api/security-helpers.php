@@ -98,6 +98,10 @@ function lpco_dms_set_api_cache_versions($versions) {
 if (!function_exists('lpco_dms_api_cache_version')) {
 function lpco_dms_api_cache_version($bucket = 'catalog') {
     $bucket = sanitize_key((string) $bucket);
+    $dedicated = get_option('lpco_dms_api_cache_version_' . $bucket, null);
+    if ($dedicated !== null && is_numeric($dedicated)) {
+        return max(1, (int) $dedicated);
+    }
     $versions = lpco_dms_get_api_cache_versions();
     $version = isset($versions[$bucket]) ? (int) $versions[$bucket] : 1;
     return max(1, $version);
@@ -106,11 +110,27 @@ function lpco_dms_api_cache_version($bucket = 'catalog') {
 
 if (!function_exists('lpco_dms_bump_api_cache_version')) {
 function lpco_dms_bump_api_cache_version($bucket = 'catalog') {
+    global $wpdb;
     $bucket = sanitize_key((string) $bucket);
+    $option_name = 'lpco_dms_api_cache_version_' . $bucket;
+    add_option($option_name, lpco_dms_api_cache_version($bucket), '', false);
+    if (isset($wpdb) && is_object($wpdb)) {
+        $wpdb->query($wpdb->prepare(
+            "UPDATE {$wpdb->options}
+             SET option_value = CAST(option_value AS UNSIGNED) + 1
+             WHERE option_name = %s",
+            $option_name
+        ));
+        wp_cache_delete($option_name, 'options');
+    }
+    $next = max(1, (int) get_option($option_name, 1));
     $versions = lpco_dms_get_api_cache_versions();
-    $versions[$bucket] = lpco_dms_api_cache_version($bucket) + 1;
+    $versions[$bucket] = $next;
     lpco_dms_set_api_cache_versions($versions);
-    return $versions[$bucket];
+    if (class_exists('DMS_Cache_Manager')) {
+        DMS_Cache_Manager::invalidate($bucket);
+    }
+    return $next;
 }
 }
 
@@ -165,24 +185,46 @@ function lpco_dms_guest_cache_get($key) {
 if (!function_exists('lpco_dms_guest_cache_set')) {
 function lpco_dms_guest_cache_set($key, $value, $ttl = 300) {
     if ($key) {
-        wp_cache_set($key, $value, 'dms_api', $ttl);
-        set_transient($key, $value, $ttl);
+        lpco_dms_api_cache_set($key, $value, $ttl);
     }
 }
 }
 
 if (!function_exists('lpco_dms_auth_cache_key')) {
 function lpco_dms_auth_cache_key($prefix, $request, $user_id, $group, $currency) {
+    $context_hash = substr(hash('sha256', (string) $group . '|' . strtolower((string) $currency)), 0, 24);
     $scope = sprintf(
-        'user_%d_%s_%s',
+        'user_%d_ctx_%s',
         absint($user_id),
-        sanitize_key((string) $group),
-        sanitize_key((string) $currency)
+        $context_hash
     );
 
     return lpco_dms_build_api_cache_key($prefix, $request, $scope, 'catalog');
 }
 }
+
+// Apply fail-safe HTTP cache isolation to every authenticated DMS response.
+add_filter('rest_post_dispatch', function($response, $server, $request) {
+    if (!($request instanceof WP_REST_Request)) {
+        return $response;
+    }
+    $route = (string) $request->get_route();
+    if (strpos($route, '/dms/v1') !== 0) {
+        return $response;
+    }
+    $authorization = trim((string) $request->get_header('Authorization'));
+    $authenticated = $authorization !== '' || (function_exists('get_current_user_id') && get_current_user_id() > 0);
+    if (!$authenticated) {
+        return $response;
+    }
+
+    if ($response instanceof WP_HTTP_Response) {
+        $response->header('Cache-Control', 'private, no-store, no-cache, max-age=0, must-revalidate');
+        $response->header('Pragma', 'no-cache');
+        $response->header('Vary', 'Authorization, X-Device-Token');
+    }
+    return $response;
+}, 99, 3);
 
 if (!function_exists('lpco_dms_auth_cache_get')) {
 function lpco_dms_auth_cache_get($key) {
@@ -202,6 +244,10 @@ function lpco_dms_api_cache_get($key) {
         return false;
     }
 
+    if (class_exists('DMS_Cache_Manager')) {
+        return DMS_Cache_Manager::get('catalog', $key);
+    }
+
     $cached = wp_cache_get($key, 'dms_api');
     if ($cached !== false) {
         return $cached;
@@ -214,9 +260,13 @@ function lpco_dms_api_cache_get($key) {
 if (!function_exists('lpco_dms_api_cache_set')) {
 function lpco_dms_api_cache_set($key, $value, $ttl = 300) {
     if ($key) {
+        if (class_exists('DMS_Cache_Manager')) {
+            return DMS_Cache_Manager::set('catalog', $key, $value, $ttl);
+        }
         wp_cache_set($key, $value, 'dms_api', $ttl);
         set_transient($key, $value, $ttl);
     }
+    return true;
 }
 }
 
@@ -287,18 +337,31 @@ function lpco_dms_clear_catalog_cache($reason = '', $product_id = 0) {
     }
 
     $product_id = absint($product_id);
+    global $wpdb;
     $current = lpco_dms_catalog_revision();
     $now = function_exists('current_time') ? (int) current_time('timestamp', true) : time();
     $next = max($current + 1, $now);
 
-    update_option('lpco_dms_catalog_revision', $next, false);
+    if (isset($wpdb) && is_object($wpdb)) {
+        add_option('lpco_dms_catalog_revision', $current, '', false);
+        $wpdb->query($wpdb->prepare(
+            "UPDATE {$wpdb->options}
+             SET option_value = GREATEST(CAST(option_value AS UNSIGNED) + 1, %d)
+             WHERE option_name = %s",
+            $now,
+            'lpco_dms_catalog_revision'
+        ));
+        wp_cache_delete('lpco_dms_catalog_revision', 'options');
+        $next = (int) get_option('lpco_dms_catalog_revision', $next);
+    } else {
+        update_option('lpco_dms_catalog_revision', $next, false);
+    }
     update_option('lpco_dms_products_updated_at', gmdate('Y-m-d H:i:s'), false);
     lpco_dms_bump_api_cache_version('catalog');
     wp_cache_delete('api_cache_versions', 'dms_api');
-    lpco_dms_delete_catalog_transients();
 
-    if (function_exists('wc_delete_product_transients')) {
-        wc_delete_product_transients($product_id > 0 ? $product_id : 0);
+    if ($product_id > 0 && function_exists('wc_delete_product_transients')) {
+        wc_delete_product_transients($product_id);
     }
     if ($product_id > 0 && function_exists('clean_post_cache')) {
         clean_post_cache($product_id);
@@ -311,6 +374,55 @@ function lpco_dms_clear_catalog_cache($reason = '', $product_id = 0) {
     ));
 
     return $next;
+}
+}
+
+if (!function_exists('lpco_dms_queue_catalog_invalidation')) {
+function lpco_dms_queue_catalog_invalidation($reason = '', $product_id = 0) {
+    $product_id = absint($product_id);
+    if (!isset($GLOBALS['lpco_dms_catalog_invalidation_queue'])) {
+        $GLOBALS['lpco_dms_catalog_invalidation_queue'] = array(
+            'reasons' => array(),
+            'products' => array(),
+            'registered' => false,
+        );
+    }
+    $queue =& $GLOBALS['lpco_dms_catalog_invalidation_queue'];
+    $reason = sanitize_key((string) $reason);
+    if ($reason !== '') {
+        $queue['reasons'][$reason] = true;
+    }
+    if ($product_id > 0) {
+        $queue['products'][$product_id] = true;
+    }
+    if (!$queue['registered']) {
+        $queue['registered'] = true;
+        add_action('shutdown', 'lpco_dms_flush_catalog_invalidation_queue', 5);
+    }
+}
+}
+
+if (!function_exists('lpco_dms_flush_catalog_invalidation_queue')) {
+function lpco_dms_flush_catalog_invalidation_queue() {
+    $queue = $GLOBALS['lpco_dms_catalog_invalidation_queue'] ?? array();
+    unset($GLOBALS['lpco_dms_catalog_invalidation_queue']);
+    $product_ids = array_values(array_filter(array_map('absint', array_keys((array) ($queue['products'] ?? array())))));
+    $reasons = array_keys((array) ($queue['reasons'] ?? array()));
+    if (empty($reasons) && empty($product_ids)) {
+        return;
+    }
+    $single_product_id = count($product_ids) === 1 ? $product_ids[0] : 0;
+    lpco_dms_clear_catalog_cache(implode(',', array_slice($reasons, 0, 8)), $single_product_id);
+    if (count($product_ids) > 1) {
+        foreach ($product_ids as $product_id) {
+            if (function_exists('wc_delete_product_transients')) {
+                wc_delete_product_transients($product_id);
+            }
+            if (function_exists('clean_post_cache')) {
+                clean_post_cache($product_id);
+            }
+        }
+    }
 }
 }
 
@@ -335,7 +447,7 @@ function lpco_dms_clear_catalog_cache_for_product($product_or_id = 0, $reason = 
     if ($post_id <= 0 || get_post_type($post_id) !== 'product') {
         return;
     }
-    lpco_dms_clear_catalog_cache($reason, $post_id);
+    lpco_dms_queue_catalog_invalidation($reason, $post_id);
 }
 }
 
@@ -375,7 +487,7 @@ function lpco_dms_clear_catalog_cache_for_post_meta($meta_id, $post_id, $meta_ke
         return;
     }
 
-    lpco_dms_clear_catalog_cache('product_meta_' . (string) $meta_key, $post_id);
+    lpco_dms_queue_catalog_invalidation('product_meta_' . (string) $meta_key, $post_id);
 }
 }
 
@@ -384,7 +496,7 @@ function lpco_dms_clear_catalog_cache_for_status_transition($new_status, $old_st
     if (!($post instanceof WP_Post) || $post->post_type !== 'product' || $new_status === $old_status) {
         return;
     }
-    lpco_dms_clear_catalog_cache('product_status_' . $old_status . '_to_' . $new_status, $post->ID);
+    lpco_dms_queue_catalog_invalidation('product_status_' . $old_status . '_to_' . $new_status, $post->ID);
 }
 }
 
@@ -400,7 +512,7 @@ function lpco_dms_clear_catalog_cache_for_terms($object_id = 0, $terms = null, $
         $product_id = 0;
     }
 
-    lpco_dms_clear_catalog_cache('terms_' . ($taxonomy ?: current_filter()), $product_id);
+    lpco_dms_queue_catalog_invalidation('terms_' . ($taxonomy ?: current_filter()), $product_id);
 }
 }
 
@@ -412,7 +524,7 @@ function lpco_dms_clear_catalog_cache_for_stock($product_or_id = 0, ...$args) {
 
 if (!function_exists('lpco_dms_clear_catalog_cache_for_taxonomy')) {
 function lpco_dms_clear_catalog_cache_for_taxonomy(...$args) {
-    lpco_dms_clear_catalog_cache(current_filter(), 0);
+    lpco_dms_queue_catalog_invalidation(current_filter(), 0);
 }
 }
 
@@ -457,26 +569,6 @@ if (!function_exists('dms_permission_jwt')) {
         return lpco_dms_verify_app_token_auth($request);
     }
 }
-if (!function_exists('dms_send_cache_headers')) {
-function dms_send_cache_headers($etag_key, $last_modified = null) {
-    if (headers_sent()) return;
-    $etag = '"' . md5((string) $etag_key) . '"';
-    header('Content-Type: application/json; charset=UTF-8');
-    header('X-Content-Type-Options: nosniff');
-    header('Cache-Control: public, max-age=60, s-maxage=300');
-    header('ETag: ' . $etag);
-    if (!empty($last_modified)) {
-        $timestamp = is_numeric($last_modified) ? intval($last_modified) : strtotime((string) $last_modified);
-        if ($timestamp) header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $timestamp) . ' GMT');
-    }
-    $if_none_match = isset($_SERVER['HTTP_IF_NONE_MATCH']) ? trim($_SERVER['HTTP_IF_NONE_MATCH']) : '';
-    if ($if_none_match && $if_none_match === $etag) {
-        status_header(304);
-        exit;
-    }
-}
-}
-
 /**
  * Handle CORS for Flutter Web development.
  * Allows custom headers and preflight (OPTIONS) requests.

@@ -24,10 +24,12 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: "3.44.9"
           channel: stable
+          cache: true
 
       - name: Pub get
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Analyze
         run: flutter analyze
@@ -35,11 +37,43 @@ jobs:
       - name: Test
         run: flutter test
 
+      - name: Restore Firebase Android configuration
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]]; then
+            echo "::error::Repository secret GOOGLE_SERVICES_JSON_BASE64 is not configured."
+            exit 1
+          fi
+
+          umask 077
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" \
+            | base64 --decode > android/app/google-services.json
+
+          if [[ ! -s android/app/google-services.json ]]; then
+            echo "::error::Decoded google-services.json is empty."
+            exit 1
+          fi
+
+          if ! jq -e --arg package_name "com.lpco.app" \
+            '.client | any(.client_info.android_client_info.package_name == $package_name)' \
+            android/app/google-services.json >/dev/null; then
+            echo "::error::Firebase configuration does not contain Android package com.lpco.app."
+            exit 1
+          fi
+
       - name: Build APK (Debug)
         run: flutter build apk --debug
 
-  php-lint:
-    name: PHP Syntax
+      - name: Remove Firebase Android configuration
+        if: always()
+        shell: bash
+        run: rm -f android/app/google-services.json
+
+  php-quality:
+    name: PHP Syntax and Regression
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -63,3 +97,122 @@ jobs:
           find "$plugin_dir" -type f -name '*.php' -print0 | while IFS= read -r -d '' file; do
             php -l "$file"
           done
+
+      - name: Run plugin CLI regression suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          plugin_dir="wp/dms-ecom-complete-v7-enhanced-fixed - NEW20-7-2025 (3) (2) (1)"
+          find "$plugin_dir/tests" -maxdepth 1 -type f -name 'test-*-cli.php' -print0 | sort -z | while IFS= read -r -d '' test_file; do
+            echo "Running $test_file"
+            php "$test_file"
+          done
+
+  wordpress-integration:
+    name: WordPress and WooCommerce Integration
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_DATABASE: wordpress_test
+          MARIADB_USER: wordpress
+          MARIADB_PASSWORD: wordpress
+          MARIADB_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          extensions: mysqli
+          tools: wp-cli
+
+      - name: Install WordPress and WooCommerce
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wordpress"
+          cd "$RUNNER_TEMP/wordpress"
+          wp core download --version=6.7.2
+          wp config create \
+            --dbname=wordpress_test \
+            --dbuser=wordpress \
+            --dbpass=wordpress \
+            --dbhost=127.0.0.1:3306 \
+            --skip-check
+          wp config set JWT_AUTH_SECRET_KEY 'ci-only-secret-not-for-production'
+          wp core install \
+            --url=http://localhost:8080 \
+            --title='LPCO CI' \
+            --admin_user=ci_admin \
+            --admin_password='CI-Only-Password-123!' \
+            --admin_email=ci@example.test \
+            --skip-email
+          wp plugin install woocommerce --version=9.9.5 --activate
+
+      - name: Activate LPCO plugin and verify REST contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          plugin_dir="wp/dms-ecom-complete-v7-enhanced-fixed - NEW20-7-2025 (3) (2) (1)"
+          target="$RUNNER_TEMP/wordpress/wp-content/plugins/lpco-commerce"
+          activation_log="$RUNNER_TEMP/lpco-commerce-activation.log"
+          cp -R "$GITHUB_WORKSPACE/$plugin_dir" "$target"
+          cd "$RUNNER_TEMP/wordpress"
+
+          echo "WooCommerce status before LPCO activation:"
+          wp plugin get woocommerce --fields=name,status,version --format=json
+          if ! wp plugin is-active woocommerce; then
+            echo "WooCommerce is not active; LPCO cannot bootstrap." >&2
+            exit 1
+          fi
+
+          set +e
+          wp --debug plugin activate lpco-commerce >"$activation_log" 2>&1
+          activation_exit=$?
+          set -e
+
+          echo "LPCO activation exit code: $activation_exit"
+          echo "Last LPCO activation log lines:"
+          tail -n 120 "$activation_log"
+          echo "LPCO plugin status after activation:"
+          wp plugin get lpco-commerce --fields=name,status,version --format=json || true
+          echo "WordPress active_plugins after activation:"
+          wp eval 'echo wp_json_encode(get_option("active_plugins", array()), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;'
+
+          if [ "$activation_exit" -ne 0 ] || ! wp plugin is-active lpco-commerce; then
+            echo "LPCO activation did not persist; REST V2 cannot be registered." >&2
+            exit 1
+          fi
+
+          wp eval '
+            $health = rest_do_request(new WP_REST_Request("GET", "/dms/v2/health"));
+            $health_data = $health->get_data();
+            fwrite(STDOUT, "V2 health status: " . $health->get_status() . "\n");
+            fwrite(STDOUT, "V2 health data: " . wp_json_encode($health_data, JSON_UNESCAPED_SLASHES) . "\n");
+            if ($health->get_status() !== 200 || !is_array($health_data) || ($health_data["status"] ?? "") !== "ok") {
+                fwrite(STDERR, "V2 health contract failed\n");
+                exit(1);
+            }
+            $home_request = new WP_REST_Request("GET", "/dms/v2/home-bootstrap");
+            $home_request->set_param("guest", 1);
+            $home = rest_do_request($home_request);
+            $home_data = $home->get_data();
+            fwrite(STDOUT, "V2 home-bootstrap status: " . $home->get_status() . "\n");
+            fwrite(STDOUT, "V2 home-bootstrap keys: " . wp_json_encode(is_array($home_data) ? array_keys($home_data) : $home_data, JSON_UNESCAPED_SLASHES) . "\n");
+            if ($home->get_status() !== 200 || !is_array($home_data) || !array_key_exists("catalog_revision", $home_data)) {
+                fwrite(STDERR, "V2 home-bootstrap contract failed\n");
+                exit(1);
+            }
+            echo "WordPress/WooCommerce V2 integration smoke passed.\n";
+          '

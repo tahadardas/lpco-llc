@@ -23,6 +23,10 @@ class ProductState {
   final List<ProductModel> bannerProducts;
   final List<ProductModel> featuredProducts;
   final List<ProductModel> latestProducts;
+  final bool featuredLoading;
+  final bool latestLoading;
+  final String featuredError;
+  final String latestError;
   final int page;
   final bool hasMore;
   final String errorMessage;
@@ -54,6 +58,10 @@ class ProductState {
     this.bannerProducts = const <ProductModel>[],
     this.featuredProducts = const <ProductModel>[],
     this.latestProducts = const <ProductModel>[],
+    this.featuredLoading = true,
+    this.latestLoading = true,
+    this.featuredError = '',
+    this.latestError = '',
     this.page = 1,
     this.hasMore = true,
     this.errorMessage = '',
@@ -86,6 +94,10 @@ class ProductState {
     List<ProductModel>? bannerProducts,
     List<ProductModel>? featuredProducts,
     List<ProductModel>? latestProducts,
+    bool? featuredLoading,
+    bool? latestLoading,
+    String? featuredError,
+    String? latestError,
     int? page,
     bool? hasMore,
     String? errorMessage,
@@ -119,6 +131,10 @@ class ProductState {
       bannerProducts: bannerProducts ?? this.bannerProducts,
       featuredProducts: featuredProducts ?? this.featuredProducts,
       latestProducts: latestProducts ?? this.latestProducts,
+      featuredLoading: featuredLoading ?? this.featuredLoading,
+      latestLoading: latestLoading ?? this.latestLoading,
+      featuredError: featuredError ?? this.featuredError,
+      latestError: latestError ?? this.latestError,
       page: page ?? this.page,
       hasMore: hasMore ?? this.hasMore,
       errorMessage: errorMessage ?? this.errorMessage,
@@ -156,6 +172,7 @@ class ProductCubit extends Cubit<ProductState> {
   final StorageService _storageService;
   Timer? _debounce;
   bool _isSyncing = false;
+  int _requestId = 0;
 
   ProductCubit({ProductRepository? repository, StorageService? storageService})
     : _repository = repository ?? ProductRepository(),
@@ -167,6 +184,8 @@ class ProductCubit extends Cubit<ProductState> {
       return;
     }
 
+    _requestId++;
+
     final savedIds = _storageService.getSavedProductIds(userScope).toSet();
     emit(
       state.copyWith(
@@ -174,85 +193,33 @@ class ProductCubit extends Cubit<ProductState> {
         isGuest: isGuest,
         savedProductIds: savedIds,
         status: ProductStatus.initial,
+        products: const <ProductModel>[],
+        categories: const <CategoryModel>[],
+        brands: const <BrandModel>[],
+        bannerProducts: const <ProductModel>[],
+        featuredProducts: const <ProductModel>[],
+        latestProducts: const <ProductModel>[],
+        featuredLoading: true,
+        latestLoading: true,
+        featuredError: '',
+        latestError: '',
+        initialSyncDone: false,
       ),
     );
   }
 
   Future<void> initialize({bool forceRefresh = false}) async {
-    if (_isSyncing) return;
+    final runId = ++_requestId;
     _isSyncing = true;
 
-    // Reset sync status for new fetch cycle (categorical/search changes)
     if (state.status == ProductStatus.loading) {
       emit(state.copyWith(initialSyncDone: false));
     }
-    var catalogRevisionChanged = false;
+
     try {
-      catalogRevisionChanged = await _repository.syncCatalogRevision(
-        guest: state.isGuest,
-      );
-    } catch (_) {}
+      await _emitCachedSections(runId);
+      if (!_isCurrent(runId)) return;
 
-    if (!catalogRevisionChanged && !forceRefresh) {
-      try {
-        final results = await Future.wait([
-          _repository.getCachedProducts(
-            page: 1,
-            perPage: AppConfig.productsPerPage,
-            categoryId: state.selectedCategoryId,
-            search: state.searchQuery.isEmpty ? null : state.searchQuery,
-            brandSlug: state.selectedBrandSlug,
-            stock: state.stockFilter,
-            sortBy: state.sortBy,
-            guest: state.isGuest,
-          ),
-          _repository.getCachedCategories(guest: state.isGuest),
-          _repository.getCachedBrands(guest: state.isGuest),
-          _repository.getCachedHomeBannersData(guest: state.isGuest),
-        ]);
-
-        final cachedProducts = results[0] as List<ProductModel>;
-        final cachedCategories = results[1] as List<CategoryModel>;
-        final cachedBrands = results[2] as List<BrandModel>;
-        final cachedBannersList = results[3] as List<HomeBannerSlideData>;
-        final cachedBanner = _bannerDataFromSlides(cachedBannersList);
-
-        if (cachedProducts.isNotEmpty || cachedCategories.isNotEmpty) {
-          _logBrandOrder(
-            'local cached ids=${_idsForLog(cachedProducts)}',
-            brandSlug: state.selectedBrandSlug,
-          );
-          emit(
-            state.copyWith(
-              status: ProductStatus.loaded,
-              products: cachedProducts,
-              categories: cachedCategories,
-              brands: cachedBrands,
-              page: 1,
-              hasMore: cachedProducts.length >= AppConfig.productsPerPage,
-              homeBannerImageUrl: cachedBanner.imageUrl,
-              homeBannerTitle: cachedBanner.title,
-              homeBannerSubtitle: cachedBanner.subtitle,
-              homeBannerButtonLabel: cachedBanner.buttonLabel,
-              homeBannerButtonLink: cachedBanner.buttonLink,
-              homeBannerEnabled: cachedBanner.enabled,
-              bannerProductIds: cachedBanner.productIds,
-              useActiveProductIndex: true,
-              homeBanners: cachedBannersList,
-            ),
-          );
-        } else {
-          emit(state.copyWith(status: ProductStatus.loading));
-        }
-      } catch (_) {
-        emit(state.copyWith(status: ProductStatus.loading));
-      }
-    } else {
-      emit(state.copyWith(status: ProductStatus.loading));
-    }
-
-    // 2. Fetch Remote (Background)
-    try {
       _logBrandOrder(
         'ui ids before remote=${_idsForLog(state.products)}',
         brandSlug: state.selectedBrandSlug,
@@ -261,123 +228,127 @@ class ProductCubit extends Cubit<ProductState> {
         'request brand=${state.selectedBrandSlug?.trim()} page=1 sortBy=${state.sortBy}',
         brandSlug: state.selectedBrandSlug,
       );
-      final productsPageFuture = _repository.getProductsPage(
-        page: 1,
-        categoryId: state.selectedCategoryId,
-        search: state.searchQuery.isEmpty ? null : state.searchQuery,
-        brandSlug: state.selectedBrandSlug,
-        stock: state.stockFilter,
-        orderBy: _mapOrderBy(state.sortBy),
-        order: _mapOrder(state.sortBy),
-        guest: state.isGuest,
-        forceRefresh: forceRefresh,
+      final productsPageFuture = _optional(
+        _repository.getProductsPage(
+          page: 1,
+          categoryId: state.selectedCategoryId,
+          search: state.searchQuery.isEmpty ? null : state.searchQuery,
+          brandSlug: state.selectedBrandSlug,
+          stock: state.stockFilter,
+          orderBy: _mapOrderBy(state.sortBy),
+          order: _mapOrder(state.sortBy),
+          guest: state.isGuest,
+          forceRefresh: forceRefresh,
+        ),
       );
-      final results = await Future.wait([
-        productsPageFuture,
+      final categoriesFuture = _optional(
         _repository.getCategories(
           guest: state.isGuest,
           forceRefresh: forceRefresh,
         ),
+      );
+      final brandsFuture = _optional(
         _repository.getBrands(guest: state.isGuest, forceRefresh: forceRefresh),
+      );
+      final bannersFuture = _optional(
         _repository.getHomeBannersData(
           guest: state.isGuest,
           forceRefresh: forceRefresh,
         ),
+      );
+      final layoutFuture = _optional(
         _repository.getHomeLayoutConfig(
           guest: state.isGuest,
           forceRefresh: forceRefresh,
         ),
+      );
+
+      final productsApply = () async {
+        final productsPage = await productsPageFuture;
+        if (!_isCurrent(runId) || productsPage == null) return;
+        final remoteProducts = productsPage.products;
+        _logBrandOrder(
+          'remote ids=${_idsForLog(remoteProducts)}',
+          brandSlug: state.selectedBrandSlug,
+        );
+        emit(
+          state.copyWith(
+            status: ProductStatus.loaded,
+            products: remoteProducts,
+            page: 1,
+            hasMore: productsPage.meta.hasMore,
+            errorMessage: '',
+            initialSyncDone: true,
+            useActiveProductIndex: true,
+          ),
+        );
+      }();
+      final categoriesApply = () async {
+        final categories = await categoriesFuture;
+        if (!_isCurrent(runId) || categories == null) return;
+        emit(state.copyWith(categories: categories));
+      }();
+      final brandsApply = () async {
+        final brands = await brandsFuture;
+        if (!_isCurrent(runId) || brands == null) return;
+        emit(state.copyWith(brands: brands));
+      }();
+      final bannersApply = () async {
+        final remoteBannersList = await bannersFuture;
+        if (!_isCurrent(runId) || remoteBannersList == null) return;
+        final bannerData = _bannerDataFromSlides(remoteBannersList);
+        emit(
+          state.copyWith(
+            homeBannerImageUrl: bannerData.imageUrl,
+            homeBannerTitle: bannerData.title,
+            homeBannerSubtitle: bannerData.subtitle,
+            homeBannerButtonLabel: bannerData.buttonLabel,
+            homeBannerButtonLink: bannerData.buttonLink,
+            homeBannerEnabled: bannerData.enabled,
+            bannerProductIds: bannerData.productIds,
+            homeBanners: remoteBannersList,
+          ),
+        );
+      }();
+      final homeSectionsApply = () async {
+        final homeLayout = await layoutFuture;
+        if (!_isCurrent(runId)) return;
+        if (homeLayout == null) {
+          _finishHomeSectionsWithError(
+            runId,
+            'تعذر تحميل منتجات الواجهة الرئيسية.',
+          );
+          return;
+        }
+        await _refreshHomeProductSections(
+          runId: runId,
+          layout: homeLayout,
+          fallbackSliderIds: state.bannerProductIds,
+          forceRefresh: forceRefresh,
+        );
+      }();
+
+      await Future.wait<void>(<Future<void>>[
+        productsApply,
+        categoriesApply,
+        brandsApply,
+        bannersApply,
+        homeSectionsApply,
       ]);
 
-      final productsPage = results[0] as CatalogProductsPage;
-      final remoteProducts = productsPage.products;
-      final remoteBannersList = results[3] as List<HomeBannerSlideData>;
-      final bannerData = _bannerDataFromSlides(remoteBannersList);
-      final homeLayout = results[4] as HomeLayoutConfig;
-      _logBrandOrder(
-        'remote ids=${_idsForLog(remoteProducts)}',
-        brandSlug: state.selectedBrandSlug,
-      );
-
-      List<ProductModel> bannerProducts = [];
-      final sliderIds = homeLayout.sliderProductIds.isNotEmpty
-          ? homeLayout.sliderProductIds
-          : bannerData.productIds;
-      if (sliderIds.isNotEmpty) {
-        try {
-          bannerProducts = await _repository.getProductsByIds(
-            sliderIds,
-            guest: state.isGuest,
-            includeGallery: true,
-            forceRefresh: forceRefresh,
-          );
-        } catch (e) {
-          if (kDebugMode) {
-            debugPrint(
-              '[BANNER_SYNC_ERROR] Failed to fetch banner products: $e',
-            );
-          }
-        }
-      }
-      var featuredProducts = <ProductModel>[];
-      if (homeLayout.featuredProductIds.isNotEmpty) {
-        featuredProducts = await _repository.getProductsByIds(
-          homeLayout.featuredProductIds,
-          guest: state.isGuest,
-          includeGallery: true,
-          forceRefresh: forceRefresh,
-        );
-      }
-      var latestProducts = <ProductModel>[];
-      if (homeLayout.latestProductIds.isNotEmpty) {
-        latestProducts = await _repository.getProductsByIds(
-          homeLayout.latestProductIds,
-          guest: state.isGuest,
-          includeGallery: true,
-          forceRefresh: forceRefresh,
-        );
-      } else if (homeLayout.latestMode == 'auto') {
-        final latestPage = await _repository.getProductsPage(
-          page: 1,
-          perPage: 12,
-          orderBy: 'date',
-          order: 'desc',
+      // These compatibility/snapshot probes are maintenance work. Running
+      // them after the visible home sections prevents missing or slow v2
+      // endpoints from blocking the products the user is waiting to see.
+      await _optional(_repository.syncCatalogRevision(guest: state.isGuest));
+      if (!_isCurrent(runId)) return;
+      await _optional(
+        _repository.refreshHomeBootstrap(
           guest: state.isGuest,
           forceRefresh: forceRefresh,
-        );
-        latestProducts = latestPage.products;
-      }
-
-      emit(
-        state.copyWith(
-          status: ProductStatus.loaded,
-          products: remoteProducts,
-          categories: results[1] as List<CategoryModel>,
-          brands: results[2] as List<BrandModel>,
-          bannerProducts: bannerProducts,
-          featuredProducts: featuredProducts,
-          latestProducts: latestProducts,
-          page: 1,
-          hasMore: productsPage.meta.hasMore,
-          errorMessage: '',
-          homeBannerImageUrl: bannerData.imageUrl,
-          homeBannerTitle: bannerData.title,
-          homeBannerSubtitle: bannerData.subtitle,
-          homeBannerButtonLabel: bannerData.buttonLabel,
-          homeBannerButtonLink: bannerData.buttonLink,
-          homeBannerEnabled: bannerData.enabled,
-          bannerProductIds: bannerData.productIds,
-          initialSyncDone: true,
-          useActiveProductIndex: true,
-          homeBanners: remoteBannersList,
         ),
       );
-      _logBrandOrder(
-        'ui ids after remote=${_idsForLog(remoteProducts)}',
-        brandSlug: state.selectedBrandSlug,
-      );
     } catch (e) {
-      if (state.products.isEmpty) {
+      if (_isCurrent(runId) && state.products.isEmpty) {
         emit(
           state.copyWith(
             status: ProductStatus.error,
@@ -386,9 +357,327 @@ class ProductCubit extends Cubit<ProductState> {
         );
       }
     } finally {
-      _isSyncing = false;
+      if (_isCurrent(runId)) _isSyncing = false;
     }
   }
+
+  Future<void> _emitCachedSections(int runId) async {
+    final cachedProducts = await _optional(
+      _repository.getCachedProducts(
+        page: 1,
+        perPage: AppConfig.productsPerPage,
+        categoryId: state.selectedCategoryId,
+        search: state.searchQuery.isEmpty ? null : state.searchQuery,
+        brandSlug: state.selectedBrandSlug,
+        stock: state.stockFilter,
+        sortBy: state.sortBy,
+        guest: state.isGuest,
+      ),
+    );
+    if (!_isCurrent(runId)) return;
+    if (cachedProducts != null && cachedProducts.isNotEmpty) {
+      _logBrandOrder(
+        'local cached ids=${_idsForLog(cachedProducts)}',
+        brandSlug: state.selectedBrandSlug,
+      );
+      emit(
+        state.copyWith(
+          status: ProductStatus.loaded,
+          products: cachedProducts,
+          page: 1,
+          hasMore: cachedProducts.length >= AppConfig.productsPerPage,
+          useActiveProductIndex: true,
+        ),
+      );
+    } else if (state.products.isEmpty) {
+      emit(state.copyWith(status: ProductStatus.loading));
+    }
+
+    final cachedCategories = await _optional(
+      _repository.getCachedCategories(guest: state.isGuest),
+    );
+    if (!_isCurrent(runId)) return;
+    if (cachedCategories != null && cachedCategories.isNotEmpty) {
+      emit(state.copyWith(categories: cachedCategories));
+    }
+
+    final cachedBrands = await _optional(
+      _repository.getCachedBrands(guest: state.isGuest),
+    );
+    if (!_isCurrent(runId)) return;
+    if (cachedBrands != null && cachedBrands.isNotEmpty) {
+      emit(state.copyWith(brands: cachedBrands));
+    }
+
+    final cachedBanners = await _optional(
+      _repository.getCachedHomeBannersData(guest: state.isGuest),
+    );
+    if (!_isCurrent(runId)) return;
+    if (cachedBanners != null) {
+      final bannerData = _bannerDataFromSlides(cachedBanners);
+      emit(
+        state.copyWith(
+          homeBannerImageUrl: bannerData.imageUrl,
+          homeBannerTitle: bannerData.title,
+          homeBannerSubtitle: bannerData.subtitle,
+          homeBannerButtonLabel: bannerData.buttonLabel,
+          homeBannerButtonLink: bannerData.buttonLink,
+          homeBannerEnabled: bannerData.enabled,
+          bannerProductIds: bannerData.productIds,
+          homeBanners: cachedBanners,
+        ),
+      );
+    }
+
+    final cachedLayout = await _optional(
+      _repository.getCachedHomeLayoutConfig(guest: state.isGuest),
+    );
+    if (!_isCurrent(runId) || cachedLayout == null) return;
+
+    final cachedIds = <int>{
+      ...cachedLayout.sliderProductIds,
+      ...cachedLayout.featuredProductIds,
+      ...cachedLayout.latestProductIds,
+    }.toList(growable: false);
+    final cachedById = await _optional(
+      _repository.getCachedProductsByIds(cachedIds, guest: state.isGuest),
+    );
+    if (!_isCurrent(runId)) return;
+    final byId = <int, ProductModel>{
+      for (final product in cachedById ?? const <ProductModel>[])
+        product.id: product,
+    };
+
+    var cachedFeatured = cachedLayout.featuredProductIds
+        .map((id) => byId[id])
+        .whereType<ProductModel>()
+        .toList(growable: false);
+    if (cachedLayout.featuredProductIds.isEmpty) {
+      cachedFeatured = (cachedProducts ?? const <ProductModel>[])
+          .where((product) => product.isFeatured)
+          .toList(growable: false);
+    }
+
+    var cachedLatest = cachedLayout.latestProductIds
+        .map((id) => byId[id])
+        .whereType<ProductModel>()
+        .toList(growable: false);
+    if (cachedLayout.latestProductIds.isEmpty &&
+        cachedLayout.latestMode == 'auto') {
+      cachedLatest =
+          await _optional(
+            _repository.getCachedProducts(
+              page: 1,
+              perPage: 12,
+              sortBy: 'newest',
+              guest: state.isGuest,
+            ),
+          ) ??
+          const <ProductModel>[];
+    }
+    if (!_isCurrent(runId)) return;
+
+    final sliderIds = cachedLayout.sliderProductIds.isNotEmpty
+        ? cachedLayout.sliderProductIds
+        : state.bannerProductIds;
+    final cachedSlider = sliderIds
+        .map((id) => byId[id])
+        .whereType<ProductModel>()
+        .toList(growable: false);
+    final hasCachedHomeSections =
+        cachedFeatured.isNotEmpty || cachedLatest.isNotEmpty;
+    emit(
+      state.copyWith(
+        bannerProducts: cachedSlider,
+        featuredProducts: cachedFeatured,
+        latestProducts: cachedLatest,
+        featuredLoading:
+            cachedFeatured.isEmpty &&
+            cachedLayout.featuredProductIds.isNotEmpty,
+        latestLoading:
+            cachedLatest.isEmpty &&
+            (cachedLayout.latestMode == 'auto' ||
+                cachedLayout.latestProductIds.isNotEmpty),
+        featuredError: '',
+        latestError: '',
+        initialSyncDone: state.initialSyncDone || hasCachedHomeSections,
+      ),
+    );
+  }
+
+  Future<void> _refreshHomeProductSections({
+    required int runId,
+    required HomeLayoutConfig layout,
+    required List<int> fallbackSliderIds,
+    required bool forceRefresh,
+  }) async {
+    final sliderIds = layout.sliderProductIds.isNotEmpty
+        ? layout.sliderProductIds
+        : fallbackSliderIds;
+    final hasFeaturedRequest = layout.featuredProductIds.isNotEmpty;
+    final hasLatestRequest =
+        layout.latestProductIds.isNotEmpty || layout.latestMode == 'auto';
+    emit(
+      state.copyWith(
+        featuredLoading: hasFeaturedRequest && state.featuredProducts.isEmpty,
+        latestLoading: hasLatestRequest && state.latestProducts.isEmpty,
+        featuredError: '',
+        latestError: '',
+      ),
+    );
+
+    final sliderRefresh = () async {
+      if (sliderIds.isEmpty) {
+        if (_isCurrent(runId)) {
+          emit(state.copyWith(bannerProducts: const <ProductModel>[]));
+        }
+        return;
+      }
+      try {
+        final products = await _repository.getProductsByIds(
+          sliderIds,
+          guest: state.isGuest,
+          includeGallery: false,
+          forceRefresh: forceRefresh,
+        );
+        if (_isCurrent(runId)) {
+          emit(state.copyWith(bannerProducts: products));
+        }
+      } catch (_) {
+        // The visual banner remains usable without its optional product link.
+      }
+    }();
+
+    final featuredRefresh = () async {
+      if (!hasFeaturedRequest) {
+        if (_isCurrent(runId)) {
+          emit(
+            state.copyWith(
+              featuredProducts: const <ProductModel>[],
+              featuredLoading: false,
+              featuredError: '',
+            ),
+          );
+        }
+        return;
+      }
+      try {
+        final products = await _repository.getProductsByIds(
+          layout.featuredProductIds,
+          guest: state.isGuest,
+          includeGallery: false,
+          forceRefresh: forceRefresh,
+          bypassHttpCache: true,
+        );
+        if (_isCurrent(runId)) {
+          emit(
+            state.copyWith(
+              featuredProducts: products,
+              featuredLoading: false,
+              featuredError: '',
+            ),
+          );
+        }
+      } catch (error) {
+        if (_isCurrent(runId)) {
+          emit(
+            state.copyWith(
+              featuredLoading: false,
+              featuredError: ApiContract.safeMessageFromException(error),
+            ),
+          );
+        }
+      }
+    }();
+
+    final latestRefresh = () async {
+      if (!hasLatestRequest) {
+        if (_isCurrent(runId)) {
+          emit(
+            state.copyWith(
+              latestProducts: const <ProductModel>[],
+              latestLoading: false,
+              latestError: '',
+            ),
+          );
+        }
+        return;
+      }
+      try {
+        late final List<ProductModel> products;
+        if (layout.latestProductIds.isNotEmpty) {
+          products = await _repository.getProductsByIds(
+            layout.latestProductIds,
+            guest: state.isGuest,
+            includeGallery: false,
+            forceRefresh: forceRefresh,
+            bypassHttpCache: true,
+          );
+        } else {
+          final latestPage = await _repository.getProductsPage(
+            page: 1,
+            perPage: 12,
+            orderBy: 'date',
+            order: 'desc',
+            guest: state.isGuest,
+            forceRefresh: forceRefresh,
+            bypassHttpCache: true,
+          );
+          products = latestPage.products;
+        }
+        if (_isCurrent(runId)) {
+          emit(
+            state.copyWith(
+              latestProducts: products,
+              latestLoading: false,
+              latestError: '',
+            ),
+          );
+        }
+      } catch (error) {
+        if (_isCurrent(runId)) {
+          emit(
+            state.copyWith(
+              latestLoading: false,
+              latestError: ApiContract.safeMessageFromException(error),
+            ),
+          );
+        }
+      }
+    }();
+
+    await Future.wait<void>(<Future<void>>[
+      sliderRefresh,
+      featuredRefresh,
+      latestRefresh,
+    ]);
+    if (_isCurrent(runId)) {
+      emit(state.copyWith(initialSyncDone: true));
+    }
+  }
+
+  void _finishHomeSectionsWithError(int runId, String message) {
+    if (!_isCurrent(runId)) return;
+    emit(
+      state.copyWith(
+        featuredLoading: false,
+        latestLoading: false,
+        featuredError: message,
+        latestError: message,
+        initialSyncDone: true,
+      ),
+    );
+  }
+
+  Future<T?> _optional<T>(Future<T> operation) async {
+    try {
+      return await operation;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool _isCurrent(int runId) => !isClosed && runId == _requestId;
 
   HomeBannerData _bannerDataFromSlides(List<HomeBannerSlideData> slides) {
     if (slides.isEmpty) return const HomeBannerData.empty();
@@ -501,30 +790,12 @@ class ProductCubit extends Cubit<ProductState> {
         page: 1,
         status: ProductStatus.loading,
         initialSyncDone: false,
+        featuredLoading: state.featuredProducts.isEmpty,
+        latestLoading: state.latestProducts.isEmpty,
+        featuredError: '',
+        latestError: '',
       ),
     );
-    if (forceRemote) {
-      bool revisionChanged = false;
-      try {
-        revisionChanged = await _repository.syncCatalogRevision(
-          guest: state.isGuest,
-        );
-        if (kDebugMode) {
-          debugPrint(
-            '[PRODUCT_CUBIT] syncCatalogRevision result: changed=$revisionChanged',
-          );
-        }
-      } catch (e) {
-        if (kDebugMode) {
-          debugPrint('[PRODUCT_CUBIT] syncCatalogRevision failed: $e');
-        }
-      }
-      if (revisionChanged && kDebugMode) {
-        debugPrint(
-          '[PRODUCT_CUBIT] Catalog revision changed, clearing cached data for fresh fetch',
-        );
-      }
-    }
     await initialize(forceRefresh: forceRemote);
   }
 
@@ -614,6 +885,7 @@ class ProductCubit extends Cubit<ProductState> {
   @override
   Future<void> close() {
     _debounce?.cancel();
+    _requestId++;
     return super.close();
   }
 }

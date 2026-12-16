@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 /**
  * Notifications: tables, admin UI, and REST endpoints (tokens + inbox)
  */
@@ -1059,7 +1059,7 @@ function dms_notifications_send($title, $body, $image_url, $deep_link, $audience
     ));
     $notification_id = $wpdb->insert_id;
 
-    // Determine targets
+    // Determine target count without loading every device into the request.
     $where = '1=1';
     if ($audience === 'guests') {
         $where = 'is_guest = 1';
@@ -1068,78 +1068,22 @@ function dms_notifications_send($title, $body, $image_url, $deep_link, $audience
     } elseif ($audience === 'single_user' && $target_user_id) {
         $where = $wpdb->prepare('user_id = %d', $target_user_id);
     }
-    $tokens = $wpdb->get_results("SELECT * FROM {$tables['tokens']} WHERE {$where}", ARRAY_A);
-    $total = count($tokens);
-
-    $receipts_batch = array();
-    foreach ($tokens as $t) {
-        $receipts_batch[] = array(
-            'notification_id' => $notification_id,
-            'token_id' => $t['id'],
-            'user_id' => $t['user_id'] ?: null,
-            'is_read' => 0,
-            'delivered_at' => current_time('mysql')
-        );
-    }
-    if (!empty($receipts_batch)) {
-        foreach (array_chunk($receipts_batch, 100) as $chunk) {
-            $values = array();
-            foreach ($chunk as $row) {
-                $values[] = $wpdb->prepare('(%d,%d,%s,%s,%s)',
-                    $row['notification_id'],
-                    $row['token_id'],
-                    $row['user_id'],
-                    $row['is_read'],
-                    $row['delivered_at']
-                );
-            }
-            $sql = "INSERT INTO {$tables['receipts']} (notification_id, token_id, user_id, is_read, delivered_at) VALUES " . implode(',', $values);
-            $wpdb->query($sql);
-        }
-    }
-
-    // Send push batches (best effort). Inbox records remain available even if FCM is disabled.
-    $sent = 0;
-    $invalid_tokens = array();
-
-    if ($fcm_configured) {
-        foreach (array_chunk($tokens, 200) as $batch) {
-            foreach ($batch as $t) {
-                $data = array(
-                    'notification_id' => $notification_id,
-                    'action_type' => $action_type,
-                    'action_value' => $action_value,
-                    'target' => $target,
-                    'deep_link' => $deep_link,
-                    'title' => $title,
-                    'body' => wp_strip_all_tags($body),
-                    'image_url' => $image_url
-                );
-                $result = dms_fcm_send_message($t['token'], $title, $body, $data, $image_url);
-                if (is_wp_error($result)) {
-                    $status = strtoupper($result->get_error_data()['fcm_status'] ?? '');
-                    $http_code = $result->get_error_data()['http_code'] ?? null;
-                    if (in_array($status, array('NOT_FOUND', 'NOT_FOUND_ERROR', 'UNREGISTERED'), true) || $http_code === 404) {
-                        $invalid_tokens[] = $t['token'];
-                    }
-                    continue;
-                }
-                $sent++;
-            }
-        }
-    }
-
-    if (!empty($invalid_tokens)) {
-        foreach ($invalid_tokens as $bad) {
-            $wpdb->delete($tables['tokens'], array('token' => $bad));
-        }
-    }
+    $total = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$tables['tokens']} WHERE {$where}");
+    $queued = class_exists('DMS_Notification_Job_Service')
+        ? DMS_Notification_Job_Service::initialize($notification_id, array(
+            'action_type' => $action_type,
+            'action_value' => $action_value,
+            'target' => $target,
+        ), $total)
+        : false;
 
     return array(
-        'sent' => $sent,
+        'sent' => 0,
         'notification_id' => $notification_id,
         'total' => $total,
         'push_enabled' => $fcm_configured,
+        'queued' => (bool) $queued,
+        'status' => $queued ? 'queued' : 'saved',
     );
 }
 

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 class AppConfig {
-  static String get baseUrl => String.fromEnvironment(
+  static String get baseUrl => const String.fromEnvironment(
     'BASE_URL',
     defaultValue: 'https://lpco-llc.com',
   );

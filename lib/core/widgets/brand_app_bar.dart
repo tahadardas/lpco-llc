@@ -15,6 +15,8 @@ class BrandAppBar extends StatelessWidget implements PreferredSizeWidget {
   final bool showMenu;
   final bool showBack;
   final VoidCallback? onBack;
+  final Widget? menuCompanion;
+  final Widget? backCompanion;
   final List<Widget> actions;
   final PreferredSizeWidget? bottom;
 
@@ -24,6 +26,8 @@ class BrandAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.showMenu = false,
     this.showBack = false,
     this.onBack,
+    this.menuCompanion,
+    this.backCompanion,
     this.actions = const <Widget>[],
     this.bottom,
   });
@@ -50,27 +54,45 @@ class BrandAppBar extends StatelessWidget implements PreferredSizeWidget {
           ),
         ),
       ),
-      leadingWidth: 52,
+      leadingWidth: showMenu && menuCompanion != null
+          ? 104
+          : showBack && backCompanion != null
+          ? 180
+          : 52,
       leading: showMenu
-          ? Builder(
-              builder: (context) {
-                return IconButton(
-                  icon: const Icon(Icons.menu_rounded),
-                  onPressed: () {
-                    final zoomDrawer = ZoomDrawer.of(context);
-                    if (zoomDrawer != null) {
-                      zoomDrawer.toggle();
-                      return;
-                    }
-                    Scaffold.of(context).openDrawer();
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              textDirection: TextDirection.rtl,
+              children: <Widget>[
+                Builder(
+                  builder: (context) {
+                    return IconButton(
+                      tooltip: 'القائمة',
+                      icon: const Icon(Icons.menu_rounded),
+                      onPressed: () {
+                        final zoomDrawer = ZoomDrawer.of(context);
+                        if (zoomDrawer != null) {
+                          zoomDrawer.toggle();
+                          return;
+                        }
+                        Scaffold.of(context).openDrawer();
+                      },
+                    );
                   },
-                );
-              },
+                ),
+                ?menuCompanion,
+              ],
             )
           : showBack
-          ? IconButton(
-              icon: const Icon(Icons.arrow_back_rounded),
-              onPressed: onBack ?? () => AppBackNavigation.popOrGo(context),
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                IconButton(
+                  icon: const Icon(Icons.arrow_back_rounded),
+                  onPressed: onBack ?? () => AppBackNavigation.popOrGo(context),
+                ),
+                ?backCompanion,
+              ],
             )
           : null,
       title: title == null

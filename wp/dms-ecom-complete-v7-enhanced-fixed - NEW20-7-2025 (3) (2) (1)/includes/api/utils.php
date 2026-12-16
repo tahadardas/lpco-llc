@@ -9,6 +9,22 @@ if (!defined('ABSPATH')) {
 }
 
 /**
+ * Prevent browsers and shared proxies from storing authenticated responses.
+ */
+if (!function_exists('dms_send_private_cache_headers')) {
+    function dms_send_private_cache_headers() {
+        if (headers_sent()) {
+            return;
+        }
+        header('Content-Type: application/json; charset=UTF-8');
+        header('X-Content-Type-Options: nosniff');
+        header('Cache-Control: private, no-store, no-cache, max-age=0, must-revalidate');
+        header('Pragma: no-cache');
+        header('Vary: Authorization, X-Device-Token', false);
+    }
+}
+
+/**
  * Send public cache headers + ETag for safe catalog endpoints.
  */
 if (!function_exists('dms_send_cache_headers')) {
@@ -109,7 +125,7 @@ function dms_ecom_prime_product_query_context($query, $has_brand_taxonomy, $extr
     }
 
     $context['post_ids'] = $post_ids;
-    $meta_keys = array_merge(array('_dms_prices', '_custom_product_order'), (array) $extra_meta_keys);
+    $meta_keys = array_merge(array('_dms_prices', '_custom_product_order', '_stock_status', '_featured'), (array) $extra_meta_keys);
     $meta_keys = array_values(array_unique(array_filter(array_map('strval', $meta_keys))));
     $context['meta'] = dms_ecom_get_bulk_post_meta($post_ids, $meta_keys);
 
@@ -213,6 +229,14 @@ function dms_ecom_prime_product_query_context($query, $has_brand_taxonomy, $extr
             update_meta_cache('term', array_values($term_ids));
         }
         foreach ($term_ids as $term_id) {
+            if (function_exists('dms_ecom_collect_brand_image_attachment_ids')) {
+                foreach ((array) dms_ecom_collect_brand_image_attachment_ids($term_id) as $brand_attachment_id) {
+                    $brand_attachment_id = absint($brand_attachment_id);
+                    if ($brand_attachment_id > 0) {
+                        $attachment_ids[$brand_attachment_id] = $brand_attachment_id;
+                    }
+                }
+            }
             foreach (array('thumbnail_id', 'brand_logo_id', 'brand_image_id', 'brand_logo', 'brand_image') as $meta_key) {
                 $attachment_id = dms_ecom_get_term_meta_value($term_id, $meta_key);
                 if (is_numeric($attachment_id)) {
@@ -379,6 +403,24 @@ function dms_ecom_partition_new_first($products) {
         }
     }
     return array_merge($new_items, $old_items);
+}
+}
+
+if (!function_exists('dms_app_order_meta_key')) {
+function dms_app_order_meta_key($brand_term_id = 0) {
+    $brand_term_id = absint($brand_term_id);
+    return $brand_term_id > 0
+        ? '_dms_app_order_brand_' . $brand_term_id
+        : '_dms_app_order_home';
+}
+}
+
+if (!function_exists('dms_app_order_enabled_key')) {
+function dms_app_order_enabled_key($brand_term_id = 0) {
+    $brand_term_id = absint($brand_term_id);
+    return $brand_term_id > 0
+        ? 'dms_app_order_brand_enabled_' . $brand_term_id
+        : 'dms_app_order_home_enabled';
 }
 }
 

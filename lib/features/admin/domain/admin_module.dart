@@ -13,6 +13,7 @@ enum AdminModuleKind {
   products,
   reviews,
   ordering,
+  brandOrdering,
   brandCategoryLayout,
 }
 
@@ -152,6 +153,13 @@ const List<AdminModule> kAdminModuleDefinitions = <AdminModule>[
     title: 'محتوى الصفحة الرئيسية',
     description:
         'إدارة السلايدر والمنتجات المميزة وأحدث المنتجات وترتيب ظهورها لجميع الأعضاء.',
+  ),
+  AdminModule(
+    id: 'brand-ordering',
+    kind: AdminModuleKind.brandOrdering,
+    title: 'ترتيب العلامات التجارية',
+    description:
+        'ترتيب العلامات في الرئيسية وصفحة العلامات وحفظ الترتيب مركزياً لجميع الأعضاء.',
   ),
   AdminModule(
     id: 'brand-category-layout',

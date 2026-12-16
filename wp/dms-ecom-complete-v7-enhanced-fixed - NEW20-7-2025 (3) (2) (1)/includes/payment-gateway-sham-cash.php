@@ -365,7 +365,14 @@ function init_instant_barcode_payment() {
                 'From: ' . get_bloginfo('name') . ' <' . get_option('admin_email') . '>'
             );
             
-            wp_mail($to, $subject, $message, $headers);
+            dms_queue_email(
+                $to,
+                $subject,
+                $message,
+                $headers,
+                array(),
+                'sham-cash-pending:' . $order->get_id()
+            );
         }
         
         // إضافة التعليمات إلى البريد الإلكتروني
@@ -532,7 +539,14 @@ function send_proof_notification_email($order, $proof_url) {
         'From: ' . get_bloginfo('name') . ' <' . get_option('admin_email') . '>'
     );
     
-    wp_mail($to, $subject, $message, $headers);
+    dms_queue_email(
+        $to,
+        $subject,
+        $message,
+        $headers,
+        array(),
+        'sham-cash-proof:' . $order->get_id() . ':' . (string) $order->get_meta('_transaction_id')
+    );
 }
 
 // 4. إضافة صفحة إدارة الدفعات

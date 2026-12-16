@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/widgets.dart';
 import 'package:lpco_llc/core/config/app_config.dart';
 
 enum ReachabilityStatus { unknown, offline, networkOnly, online }
@@ -21,18 +22,22 @@ class ReachabilitySnapshot {
   bool get isOnline => status == ReachabilityStatus.online;
 }
 
-class ReachabilityService {
+class ReachabilityService with WidgetsBindingObserver {
   static final ReachabilityService _instance = ReachabilityService._internal();
   factory ReachabilityService() => _instance;
   ReachabilityService._internal();
 
   final Connectivity _connectivity = Connectivity();
-  final StreamController<ReachabilitySnapshot> _controller = StreamController<ReachabilitySnapshot>.broadcast();
+  final StreamController<ReachabilitySnapshot> _controller =
+      StreamController<ReachabilitySnapshot>.broadcast();
 
   Dio? _probeDio;
   Timer? _periodicTimer;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
+  Future<ReachabilitySnapshot>? _inFlightRefresh;
   bool _initialized = false;
+  bool _isForeground = true;
+  int _consecutiveFailures = 0;
 
   ReachabilitySnapshot _current = ReachabilitySnapshot(
     status: ReachabilityStatus.unknown,
@@ -43,7 +48,7 @@ class ReachabilityService {
 
   DateTime? _lastCheckTime;
   static const Duration _cacheTtl = Duration(seconds: 30);
-  static const Duration _offlineProbeInterval = Duration(minutes: 5);
+  static const Duration _offlineProbeInterval = Duration(minutes: 1);
   static const Duration _onlineProbeInterval = Duration(minutes: 15);
 
   ReachabilitySnapshot get current => _current;
@@ -53,34 +58,64 @@ class ReachabilityService {
     if (_initialized) return;
 
     _probeDio = probeDio ?? _buildProbeDio();
-    _connectivitySubscription = _connectivity.onConnectivityChanged.listen((results) {
+    _initialized = true;
+    WidgetsBinding.instance.addObserver(this);
+    _connectivitySubscription = _connectivity.onConnectivityChanged.listen((
+      results,
+    ) {
       final hasInterface = !results.contains(ConnectivityResult.none);
       if (!hasInterface) {
         _updateStatus(ReachabilityStatus.offline, false, false);
-      } else {
-        refresh(force: true);
+      } else if (_isForeground) {
+        unawaited(refresh(force: true));
       }
     });
 
-    _startTimer();
-    _initialized = true;
     await refresh(force: true);
   }
 
   void _startTimer() {
     _periodicTimer?.cancel();
-    final interval = _current.status == ReachabilityStatus.online 
-        ? _onlineProbeInterval 
-        : _offlineProbeInterval;
-    _periodicTimer = Timer.periodic(interval, (_) => refresh());
+    if (!_initialized || !_isForeground) return;
+    final interval = _nextProbeInterval();
+    _periodicTimer = Timer(interval, () => refresh(force: true));
+  }
+
+  Duration _nextProbeInterval() {
+    if (_current.status == ReachabilityStatus.online) {
+      return _onlineProbeInterval;
+    }
+    if (_current.status == ReachabilityStatus.networkOnly) {
+      final exponent = _consecutiveFailures.clamp(0, 4);
+      return Duration(seconds: 15 * (1 << exponent));
+    }
+    return _offlineProbeInterval;
   }
 
   Future<ReachabilitySnapshot> refresh({bool force = false}) async {
     final now = DateTime.now();
-    if (!force && _lastCheckTime != null && now.difference(_lastCheckTime!) < _cacheTtl) {
+    if (!force &&
+        _lastCheckTime != null &&
+        now.difference(_lastCheckTime!) < _cacheTtl) {
       return _current;
     }
 
+    final pending = _inFlightRefresh;
+    if (pending != null) return pending;
+
+    final refreshFuture = _refreshInternal();
+    _inFlightRefresh = refreshFuture;
+    try {
+      return await refreshFuture;
+    } finally {
+      if (identical(_inFlightRefresh, refreshFuture)) {
+        _inFlightRefresh = null;
+      }
+    }
+  }
+
+  Future<ReachabilitySnapshot> _refreshInternal() async {
+    final now = DateTime.now();
     _lastCheckTime = now;
     final results = await _connectivity.checkConnectivity();
     final hasInterface = !results.contains(ConnectivityResult.none);
@@ -98,7 +133,16 @@ class ReachabilityService {
     );
   }
 
-  ReachabilitySnapshot _updateStatus(ReachabilityStatus status, bool interface, bool reachable) {
+  ReachabilitySnapshot _updateStatus(
+    ReachabilityStatus status,
+    bool interface,
+    bool reachable,
+  ) {
+    if (status == ReachabilityStatus.online) {
+      _consecutiveFailures = 0;
+    } else if (interface) {
+      _consecutiveFailures++;
+    }
     _current = ReachabilitySnapshot(
       status: status,
       hasNetworkInterface: interface,
@@ -106,6 +150,7 @@ class ReachabilityService {
       checkedAt: DateTime.now().toUtc(),
     );
     _controller.add(_current);
+    _startTimer();
     return _current;
   }
 
@@ -124,19 +169,49 @@ class ReachabilityService {
   Future<bool> _probeServerReachability() async {
     try {
       final response = await _probeDio?.get(
-        '/',
+        '/dms/v2/health',
         options: Options(
           extra: const {'skipAuth': true},
           validateStatus: (status) => status != null,
         ),
       );
-      return (response?.statusCode ?? 0) > 0 && (response?.statusCode ?? 0) < 500;
+      final statusCode = response?.statusCode ?? 0;
+      if (statusCode >= 200 && statusCode < 400) {
+        final data = response?.data;
+        return data is! Map || data['status'] == 'ok';
+      }
+      if (statusCode != 404 && statusCode != 405 && statusCode != 501) {
+        return false;
+      }
+
+      // Older production installations may not expose V2 yet. Keep the
+      // application usable while the WordPress plugin is rolled out.
+      final fallback = await _probeDio?.get(
+        '/dms/v1/catalog-version',
+        options: Options(
+          extra: const {'skipAuth': true},
+          validateStatus: (status) => status != null,
+        ),
+      );
+      final fallbackCode = fallback?.statusCode ?? 0;
+      return fallbackCode >= 200 && fallbackCode < 400;
     } catch (_) {
       return false;
     }
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _isForeground = state == AppLifecycleState.resumed;
+    if (_isForeground) {
+      unawaited(refresh(force: true));
+    } else {
+      _periodicTimer?.cancel();
+    }
+  }
+
   Future<void> dispose() async {
+    WidgetsBinding.instance.removeObserver(this);
     await _connectivitySubscription?.cancel();
     _periodicTimer?.cancel();
     await _controller.close();

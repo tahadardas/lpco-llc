@@ -2,40 +2,15 @@
 /*
 Plugin Name: LPCO LLC Commerce API
 Description: نظام تسجيل وتصنيف زبائن وأسعار حسب التصنيف مع استيراد وتصدير، متوافقة مع ووكومرس.
-Version: 7.0
+Version: 7.1.1
 Author: dms
 */
-// القائمة الجانبية الرئيسية
-add_action('admin_menu', function() {
-    // 1. لوحة تحكم التطبيق
-    add_menu_page(
-        'لوحة تحكم التطبيق',
-        'لوحة تحكم التطبيق',
-        'manage_woocommerce',
-        'dms-app-main',
-        '__return_null',
-        'dashicons-smartphone',
-        55
-    );
-
-    // 2. إدارة المتجر والبيانات
-    add_menu_page(
-        'إدارة المتجر والبيانات',
-        'إدارة المتجر والبيانات',
-        'manage_woocommerce',
-        'dms-store-main',
-        '__return_null',
-        'dashicons-database-add',
-        56
-    );
-});
-
-
 if (!defined('ABSPATH')) exit;
 
 // Load API Foundations Early (to prevent TypeError during early REST requests)
 require_once plugin_dir_path(__FILE__) . 'includes/api/contracts.php';
 require_once plugin_dir_path(__FILE__) . 'includes/api/utils.php';
+require_once plugin_dir_path(__FILE__) . 'includes/core/cache/class-dms-cache-manager.php';
 require_once plugin_dir_path(__FILE__) . 'includes/api/security-helpers.php';
 
 /**
@@ -49,6 +24,19 @@ if (!in_array('woocommerce/woocommerce.php', apply_filters('active_plugins', get
 }
 
 define('DMS_ECOM_PATH', plugin_dir_path(__FILE__));
+
+// Domain services used by both REST catalogue and order endpoints.
+require_once DMS_ECOM_PATH . 'includes/modules/pricing/class-dms-pricing-service.php';
+require_once DMS_ECOM_PATH . 'includes/modules/orders/class-dms-order-idempotency-store.php';
+require_once DMS_ECOM_PATH . 'includes/modules/orders/class-dms-order-service.php';
+require_once DMS_ECOM_PATH . 'includes/core/database/class-dms-database-migrator.php';
+require_once DMS_ECOM_PATH . 'includes/modules/catalog/class-dms-catalog-read-model.php';
+require_once DMS_ECOM_PATH . 'includes/modules/catalog/class-dms-product-dto-factory.php';
+require_once DMS_ECOM_PATH . 'includes/modules/notifications/class-dms-notification-job-service.php';
+require_once DMS_ECOM_PATH . 'includes/modules/notifications/class-dms-email-job-service.php';
+
+DMS_Database_Migrator::register(__FILE__);
+DMS_Catalog_Read_Model::register_hooks();
 
 // JWT secret must be configured in wp-config.php (fail closed, no local fallback secret).
 if (!defined('JWT_AUTH_SECRET_KEY') || trim((string) JWT_AUTH_SECRET_KEY) === '') {
@@ -78,38 +66,9 @@ if (!defined('DMS_ECOM_DEBUG')) {
     define('DMS_ECOM_DEBUG', $debug_enabled);
 }
 
-// Load includes
-include_once DMS_ECOM_PATH . 'includes/members.php';
-include_once DMS_ECOM_PATH . 'includes/categories.php';
-include_once DMS_ECOM_PATH . 'includes/products.php';
-include_once DMS_ECOM_PATH . 'includes/product-barcodes.php';
-include_once DMS_ECOM_PATH . 'includes/pricing-display.php';
-include_once DMS_ECOM_PATH . 'includes/display-everywhere.php';
-include_once DMS_ECOM_PATH . 'includes/product-ordering.php';
-include_once DMS_ECOM_PATH . 'includes/member-sync.php';
-require_once plugin_dir_path(__FILE__) . 'includes/import-export-products.php';
-require_once plugin_dir_path(__FILE__) . 'includes/registration-fields.php';
-include_once DMS_ECOM_PATH . 'includes/frontend-units.php';
-include_once DMS_ECOM_PATH . 'includes/fcm-httpv1.php';
-include_once DMS_ECOM_PATH . 'includes/notifications.php';
-require_once DMS_ECOM_PATH . 'admin-notifications.php';
-include_once DMS_ECOM_PATH . 'includes/app-layout-control.php';
-include_once DMS_ECOM_PATH . 'includes/app-home-banner.php';
-include_once DMS_ECOM_PATH . 'includes/app-popup-ad.php';
-include_once DMS_ECOM_PATH . 'includes/api-endpoints.php';
-include_once DMS_ECOM_PATH . 'includes/api/catalog-routes.php';
-include_once DMS_ECOM_PATH . 'includes/api/orders-routes.php';
-include_once DMS_ECOM_PATH . 'includes/api/users-routes.php';
-include_once DMS_ECOM_PATH . 'includes/api/catalog-logic.php';
-include_once DMS_ECOM_PATH . 'includes/api/order-logic.php';
-include_once DMS_ECOM_PATH . 'includes/api/user-logic.php';
-include_once DMS_ECOM_PATH . 'includes/admin-dashboard.php';
-include_once DMS_ECOM_PATH . 'includes/admin-endpoints.php';
-include_once DMS_ECOM_PATH . 'includes/app-home-layout.php';
-include_once DMS_ECOM_PATH . 'includes/app-content-admin.php';
-include_once DMS_ECOM_PATH . 'includes/app-product-order-csv.php';
-include_once DMS_ECOM_PATH . 'includes/invoices.php';
-include_once DMS_ECOM_PATH . 'includes/payment-gateway-sham-cash.php';
+// Request-aware bootstrap keeps admin renderers off ordinary REST/frontend requests.
+require_once DMS_ECOM_PATH . 'includes/core/bootstrap/class-dms-plugin-bootstrap.php';
+DMS_Plugin_Bootstrap::boot();
 
 if (!function_exists('dms_ecom_product_deeplink_bridge')) {
     function dms_ecom_product_deeplink_bridge() {
@@ -205,10 +164,6 @@ if (!function_exists('dms_ecom_product_deeplink_bridge')) {
 }
 
 add_action('template_redirect', 'dms_ecom_product_deeplink_bridge', 1);
-
-if (class_exists('DMS_App_Notifications_Admin')) {
-    new DMS_App_Notifications_Admin();
-}
 
 // Create required tables on activation
 if (function_exists('dms_notifications_activate')) {

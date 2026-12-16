@@ -8,6 +8,9 @@ import 'package:lpco_llc/features/admin/presentation/screens/admin_dashboard_scr
 import 'package:lpco_llc/features/admin/presentation/screens/admin_module_screen.dart';
 import 'package:lpco_llc/features/admin/presentation/screens/admin_order_details_screen.dart';
 import 'package:lpco_llc/features/account/presentation/screens/account_screen.dart';
+import 'package:lpco_llc/features/account/presentation/screens/account_settings_screen.dart';
+import 'package:lpco_llc/features/account/presentation/screens/account_management_screen.dart';
+import 'package:lpco_llc/features/account/presentation/screens/delete_account_screen.dart';
 import 'package:lpco_llc/features/account/presentation/screens/edit_profile_screen.dart';
 import 'package:lpco_llc/features/account/presentation/screens/security_settings_screen.dart';
 import 'package:lpco_llc/features/auth/presentation/cubit/auth_cubit.dart';
@@ -31,6 +34,9 @@ import 'package:lpco_llc/features/products/presentation/screens/categories_scree
 import 'package:lpco_llc/features/products/presentation/screens/product_details_screen.dart';
 import 'package:lpco_llc/features/products/presentation/screens/saved_products_screen.dart';
 import 'package:lpco_llc/features/products/presentation/screens/scanner_screen.dart';
+import 'package:lpco_llc/features/services/presentation/screens/services_center_screen.dart';
+import 'package:lpco_llc/features/services/presentation/screens/service_page_screen.dart';
+import 'package:lpco_llc/features/services/data/models/service_page_model.dart';
 import 'package:lpco_llc/features/legal/presentation/screens/privacy_policy_screen.dart';
 import 'package:lpco_llc/features/legal/presentation/screens/terms_of_use_screen.dart';
 
@@ -331,6 +337,39 @@ class AppRouter {
                 path: AppRoutePaths.editProfile,
                 builder: (context, state) => const EditProfileScreen(),
               ),
+              GoRoute(
+                path: AppRoutePaths.accountSettings,
+                redirect: (context, _) {
+                  final auth = context.read<AuthCubit>().state;
+                  if (auth is Authenticated) return null;
+                  return AppRoutePaths.loginRedirect(
+                    AppRoutePaths.accountSettings,
+                  );
+                },
+                builder: (context, state) => const AccountSettingsScreen(),
+              ),
+              GoRoute(
+                path: AppRoutePaths.accountManagement,
+                redirect: (context, _) {
+                  final auth = context.read<AuthCubit>().state;
+                  if (auth is Authenticated) return null;
+                  return AppRoutePaths.loginRedirect(
+                    AppRoutePaths.accountManagement,
+                  );
+                },
+                builder: (context, state) => const AccountManagementScreen(),
+              ),
+              GoRoute(
+                path: AppRoutePaths.deleteAccount,
+                redirect: (context, _) {
+                  final auth = context.read<AuthCubit>().state;
+                  if (auth is Authenticated) return null;
+                  return AppRoutePaths.loginRedirect(
+                    AppRoutePaths.deleteAccount,
+                  );
+                },
+                builder: (context, state) => const DeleteAccountScreen(),
+              ),
             ],
           ),
         ],
@@ -366,6 +405,27 @@ class AppRouter {
               }
               return AdminOrderDetailsScreen(orderId: orderId);
             },
+          ),
+        ],
+      ),
+      GoRoute(
+        path: AppRoutePaths.services,
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => const ServicesCenterScreen(),
+        routes: <RouteBase>[
+          GoRoute(
+            path: ':key',
+            parentNavigatorKey: rootNavigatorKey,
+            redirect: (context, _) {
+              final auth = context.read<AuthCubit>().state;
+              return auth is Authenticated ? null : AppRoutePaths.services;
+            },
+            builder: (context, state) => ServicePageScreen(
+              serviceKey: state.pathParameters['key'] ?? '',
+              summary: state.extra is ServicePageModel
+                  ? state.extra! as ServicePageModel
+                  : null,
+            ),
           ),
         ],
       ),

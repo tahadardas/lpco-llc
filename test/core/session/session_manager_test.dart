@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lpco_llc/core/session/network_session_context.dart';
 import 'package:lpco_llc/core/session/session_manager.dart';
 import 'package:lpco_llc/features/auth/data/models/user_model.dart';
 
@@ -68,6 +69,42 @@ UserModel _user({int id = 10, String name = 'taha'}) {
 
 void main() {
   group('SessionManager', () {
+    setUp(() {
+      NetworkSessionContext.instance.clear();
+    });
+
+    test('never persists the JWT inside session metadata', () async {
+      final storage = FakeSessionStorage();
+      final manager = SessionManager(storage: storage);
+
+      await manager.persistAuthenticatedSession(
+        token: 'secret-jwt',
+        user: _user(),
+      );
+
+      expect(storage.token, 'secret-jwt');
+      expect(storage.metadata, isNot(contains('token')));
+      expect(storage.metadata.toString(), isNot(contains('secret-jwt')));
+    });
+
+    test('migrates a legacy plaintext metadata token on restore', () async {
+      final storage = FakeSessionStorage()
+        ..token = 'secure-token'
+        ..user = _user(id: 12)
+        ..metadata = <String, dynamic>{
+          'token': 'legacy-plaintext-token',
+          'user_scope': 'user_12',
+          'is_guest': false,
+        };
+      final manager = SessionManager(storage: storage);
+
+      final restored = await manager.restore(online: false);
+
+      expect(restored, isNotNull);
+      expect(restored!.snapshot.token, 'secure-token');
+      expect(storage.metadata, isNot(contains('token')));
+    });
+
     test('restores authenticated user from local data while offline', () async {
       final storage = FakeSessionStorage();
       final manager = SessionManager(storage: storage);

@@ -8,9 +8,15 @@
  * قراءة ترويسة Authorization بصيغة Bearer
  */
 if (!function_exists('dms_get_auth_header')) {
-function dms_get_auth_header() {
+function dms_get_auth_header($request = null) {
     $auth_header = '';
-    
+
+    if ($request instanceof WP_REST_Request) {
+        $auth_header = trim((string) $request->get_header('Authorization'));
+    }
+    if ($auth_header !== '') {
+        return $auth_header;
+    }
     if (isset($_SERVER['HTTP_AUTHORIZATION'])) {
         $auth_header = trim($_SERVER['HTTP_AUTHORIZATION']);
     } elseif (isset($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
@@ -37,7 +43,8 @@ function dms_base64url_decode($data) {
         $padlen = 4 - $remainder;
         $data .= str_repeat('=', $padlen);
     }
-    return base64_decode(strtr($data, '-_', '+/'));
+    $decoded = base64_decode(strtr($data, '-_', '+/'), true);
+    return $decoded === false ? '' : $decoded;
 }
 }
 
@@ -90,7 +97,14 @@ function dms_ecom_send_admin_email($subject, $message, $attachments = array(), $
         }
     }
 
-    return wp_mail($admin_emails, $subject, $message, $normalized_headers, $normalized_attachments);
+    return dms_queue_email(
+        $admin_emails,
+        $subject,
+        $message,
+        $normalized_headers,
+        $normalized_attachments,
+        'admin-email:' . hash('sha256', (string) $subject . '|' . (string) $message)
+    );
 }
 }
 

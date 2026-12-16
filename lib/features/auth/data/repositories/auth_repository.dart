@@ -13,12 +13,28 @@ import 'package:lpco_llc/features/auth/data/models/user_model.dart';
 import 'package:lpco_llc/features/products/data/repositories/product_repository.dart';
 
 class AuthRepository {
-  final DioClient _client = DioClient();
-  final Dio _dio = DioClient().dio;
-  final StorageService _storageService = StorageService();
-  final SessionManager _sessionManager = SessionManager();
-  final ReachabilityService _reachabilityService = ReachabilityService();
-  final ProductRepository _productRepository = ProductRepository();
+  final DioClient _client;
+  final Dio _dio;
+  final StorageService _storageService;
+  final SessionManager _sessionManager;
+  final ReachabilityService _reachabilityService;
+  final ProductRepository _productRepository;
+
+  AuthRepository({
+    DioClient? client,
+    Dio? dio,
+    StorageService? storageService,
+    SessionManager? sessionManager,
+    ReachabilityService? reachabilityService,
+    ProductRepository? productRepository,
+  }) : _client = client ?? DioClient(),
+       _dio = dio ?? (client ?? DioClient()).dio,
+       _storageService = storageService ?? StorageService(),
+       _sessionManager = sessionManager ?? SessionManager(),
+       _reachabilityService = reachabilityService ?? ReachabilityService(),
+       _productRepository =
+           productRepository ??
+           ProductRepository(dioClient: client ?? DioClient());
 
   Future<UserModel> login(String username, String password) async {
     try {
@@ -50,14 +66,7 @@ class AuthRepository {
           throw Exception('Unable to resolve authenticated user id');
         }
 
-        await _storageService.saveToken(token);
-        late final UserModel profile;
-        try {
-          profile = await getUserData(userId, authToken: token);
-        } catch (_) {
-          await _storageService.deleteToken();
-          rethrow;
-        }
+        final profile = await getUserData(userId, authToken: token);
 
         await _sessionManager.persistAuthenticatedSession(
           token: token,
@@ -97,12 +106,19 @@ class AuthRepository {
       '/dms/v1/user/$userId',
       options: normalizedToken.isEmpty
           ? null
-          : Options(
-              headers: <String, dynamic>{
-                'Authorization': 'Bearer $normalizedToken',
-              },
-              extra: const <String, dynamic>{'skipAuth': true},
-            ),
+          : _client
+                .buildNoCacheOptions(
+                  skipAuth: true,
+                  skipDeviceToken: true,
+                  extra: const <String, dynamic>{
+                    'allowExplicitAuthorization': true,
+                  },
+                )
+                .copyWith(
+                  headers: <String, dynamic>{
+                    'Authorization': 'Bearer $normalizedToken',
+                  },
+                ),
     );
     final json = ApiContract.expectMap(
       response.data,
@@ -189,6 +205,7 @@ class AuthRepository {
     required String phone,
     required String address,
   }) async {
+    final normalizedPhone = phone.trim();
     await _dio.post(
       '/dms/v1/user/$userId',
       options: _client.buildOptions(cachePolicy: CachePolicy.noCache),
@@ -198,7 +215,7 @@ class AuthRepository {
         'province': province.trim(),
         'governorate': province.trim(),
         'billing_state': province.trim(),
-        'phone': phone.trim(),
+        'phone': normalizedPhone.isEmpty ? null : normalizedPhone,
         'address': address.trim(),
         'billing_address_1': address.trim(),
       },
@@ -224,8 +241,8 @@ class AuthRepository {
     final generatedEmail = _normalizeEmail(
       email: email,
       username: normalizedUsername,
-      phone: phone,
     );
+    final normalizedPhone = phone.trim();
 
     try {
       await _dio.post(
@@ -245,7 +262,7 @@ class AuthRepository {
           'province': province.trim(),
           'governorate': province.trim(),
           'billing_state': province.trim(),
-          'phone': phone.trim(),
+          if (normalizedPhone.isNotEmpty) 'phone': normalizedPhone,
           'address': address.trim(),
         },
       );
@@ -315,18 +332,14 @@ class AuthRepository {
     return _storageService.getUser();
   }
 
-  String _normalizeEmail({
-    String? email,
-    required String username,
-    required String phone,
-  }) {
+  String _normalizeEmail({String? email, required String username}) {
     final candidate = (email ?? '').trim().toLowerCase();
     final regex = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
     if (regex.hasMatch(candidate)) {
       return candidate;
     }
 
-    final base = (username.isNotEmpty ? username : phone)
+    final base = username
         .replaceAll(RegExp('[^a-zA-Z0-9._-]'), '')
         .toLowerCase();
 

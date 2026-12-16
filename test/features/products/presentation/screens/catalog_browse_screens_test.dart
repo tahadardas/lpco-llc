@@ -95,6 +95,7 @@ class _BrowseBrandsRepository extends ProductRepository {
     String? order,
     bool guest = false,
     bool forceRefresh = false,
+    bool bypassHttpCache = false,
   }) async {
     return const CatalogProductsPage(
       products: <ProductModel>[],

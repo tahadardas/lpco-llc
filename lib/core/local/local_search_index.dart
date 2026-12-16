@@ -49,6 +49,19 @@ class LocalSearchIndex {
     await updateIncremental(scope: scope, products: products);
   }
 
+  Future<void> removeProducts({
+    required String scope,
+    required Iterable<int> productIds,
+  }) async {
+    final ids = productIds.toSet();
+    if (ids.isEmpty) return;
+    final allIds = _getIds(scope)..removeAll(ids);
+    await _storage.searchIndexBox.deleteAll(
+      ids.map((id) => _itemKey(scope, id)).toList(growable: false),
+    );
+    await _storage.searchIndexBox.put(_allIdsKey(scope), allIds.toList());
+  }
+
   Future<void> clearScope(String scope) async {
     final existingIds = _getIds(scope);
     final keys = <dynamic>[

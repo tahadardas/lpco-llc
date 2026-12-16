@@ -44,8 +44,22 @@ function dms_manual_jwt_validate($token) {
         return new WP_Error('jwt_auth_invalid_token', 'رمز الدخول غير صالح', array('status' => 403));
     }
     
-    if (isset($payload->exp) && time() >= $payload->exp) {
+    $now = time();
+    if (!isset($payload->exp) || !is_numeric($payload->exp) || $now >= intval($payload->exp)) {
         return new WP_Error('jwt_auth_invalid_token', 'انتهت صلاحية الرمز', array('status' => 403));
+    }
+    if (!isset($payload->iat) || !is_numeric($payload->iat) || intval($payload->iat) > ($now + 300)) {
+        return new WP_Error('jwt_auth_invalid_token', 'تاريخ إصدار رمز الدخول غير صالح', array('status' => 403));
+    }
+    if (isset($payload->nbf) && (!is_numeric($payload->nbf) || intval($payload->nbf) > ($now + 300))) {
+        return new WP_Error('jwt_auth_invalid_token', 'رمز الدخول غير فعال بعد', array('status' => 403));
+    }
+    if (isset($payload->iss) && function_exists('get_bloginfo')) {
+        $expected_issuer = untrailingslashit((string) get_bloginfo('url'));
+        $actual_issuer = untrailingslashit((string) $payload->iss);
+        if ($expected_issuer !== '' && !hash_equals($expected_issuer, $actual_issuer)) {
+            return new WP_Error('jwt_auth_invalid_token', 'مصدر رمز الدخول غير صالح', array('status' => 403));
+        }
     }
     
     $user_id = null;
@@ -71,19 +85,16 @@ function dms_validate_jwt_request($request = null) {
         return new WP_Error('jwt_plugin_missing', 'Auth helpers missing', array('status' => 500));
     }
     
-    $auth_header = dms_get_auth_header();
+    $auth_header = dms_get_auth_header($request);
     if (empty($auth_header)) {
         return new WP_Error('jwt_missing_token', 'الرجاء إرسال رمز الدخول (Authorization: Bearer <token>)', array('status' => 401));
     }
     
     $token = preg_replace('/^Bearer\\s+/i', '', $auth_header);
-    $validation = null;
-    
-    if (function_exists('jwt_auth_validate_token')) {
-        $validation = jwt_auth_validate_token($token);
-    } else {
-        $validation = dms_manual_jwt_validate($token);
-    }
+    // Validate locally even when the JWT plugin exposes its own helper. This
+    // guarantees a verified user id and prevents a truthy plugin response from
+    // bypassing user binding or revocation checks.
+    $validation = dms_manual_jwt_validate($token);
     
     if (is_wp_error($validation)) {
         $message = $validation->get_error_message();
@@ -104,10 +115,34 @@ function dms_validate_jwt_request($request = null) {
     }
     
     if (isset($validation->data->user->id)) {
-        wp_set_current_user($validation->data->user->id);
+        $validated_user_id = absint($validation->data->user->id);
+        if ($validated_user_id <= 0 || !get_userdata($validated_user_id)) {
+            return new WP_Error('jwt_user_not_found', 'الحساب المرتبط برمز الدخول غير موجود.', array('status' => 401));
+        }
+
+        // إبطال التوكن إذا تم تعيين/تغيير كلمة المرور بعد تاريخ إصداره
+        $not_before = (int) get_user_meta($validated_user_id, 'dms_jwt_not_before', true);
+        if ($not_before > 0) {
+            $token_parts = explode('.', $token);
+            if (count($token_parts) === 3) {
+                $payload_raw = function_exists('dms_base64url_decode') ? dms_base64url_decode($token_parts[1]) : base64_decode($token_parts[1]);
+                $payload_data = json_decode($payload_raw);
+                if (!$payload_data || !isset($payload_data->iat) || intval($payload_data->iat) < $not_before) {
+                    return new WP_Error('jwt_token_revoked', 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً.', array('status' => 401));
+                }
+            } else {
+                return new WP_Error('jwt_auth_invalid_token', 'رمز الدخول غير صالح، يرجى تسجيل الدخول مجدداً', array('status' => 401));
+            }
+        }
+
+        wp_set_current_user($validated_user_id);
+        if (get_current_user_id() !== $validated_user_id) {
+            return new WP_Error('jwt_user_binding_failed', 'تعذر ربط جلسة الدخول بالحساب.', array('status' => 401));
+        }
+        return true;
     }
-    
-    return true;
+
+    return new WP_Error('jwt_user_not_found', 'تعذر تحديد الحساب المرتبط برمز الدخول.', array('status' => 401));
 }
 
 /**
@@ -197,7 +232,11 @@ function dms_update_user_profile($request) {
     
     $company = sanitize_text_field($params['company'] ?? ($params['company_name'] ?? ''));
     $province = sanitize_text_field($params['province'] ?? ($params['governorate'] ?? ($params['billing_state'] ?? '')));
-    $phone = sanitize_text_field($params['phone'] ?? '');
+    $phone_provided = array_key_exists('phone', $params) || array_key_exists('billing_phone', $params);
+    $phone = dms_normalize_optional_phone($params['phone'] ?? ($params['billing_phone'] ?? ''));
+    if (is_wp_error($phone)) {
+        return $phone;
+    }
     $address = sanitize_text_field($params['address'] ?? ($params['billing_address_1'] ?? ''));
     
     if (!empty($company)) {
@@ -212,10 +251,16 @@ function dms_update_user_profile($request) {
         update_user_meta($user_id, 'province', $province);
     }
     
-    if (!empty($phone)) {
-        update_user_meta($user_id, 'account_whatsapp', $phone);
-        update_user_meta($user_id, 'billing_phone', $phone);
-        update_user_meta($user_id, 'phone', $phone);
+    if ($phone_provided) {
+        if ($phone === '') {
+            delete_user_meta($user_id, 'account_whatsapp');
+            delete_user_meta($user_id, 'billing_phone');
+            delete_user_meta($user_id, 'phone');
+        } else {
+            update_user_meta($user_id, 'account_whatsapp', $phone);
+            update_user_meta($user_id, 'billing_phone', $phone);
+            update_user_meta($user_id, 'phone', $phone);
+        }
     }
     
     if (!empty($address)) {
@@ -315,6 +360,12 @@ function dms_register_user($request) {
         return new WP_Error('email_exists', 'البريد الإلكتروني مستخدم بالفعل.', array('status' => 400));
     }
 
+    $meta = (isset($params['meta']) && is_array($params['meta'])) ? $params['meta'] : array();
+    $phone = dms_normalize_optional_phone($params['phone'] ?? ($params['billing_phone'] ?? ($meta['phone'] ?? '')));
+    if (is_wp_error($phone)) {
+        return $phone;
+    }
+
     $user_id = wp_create_user($username, $password, $email);
     if (is_wp_error($user_id)) return new WP_Error('registration_failed', 'تعذر إكمال إنشاء الحساب حالياً.', array('status' => 500));
 
@@ -329,9 +380,8 @@ function dms_register_user($request) {
     $default_status = function_exists('dms_get_default_account_status') ? dms_get_default_account_status() : 'جديد';
     update_user_meta($user_id, 'dms_account_status', $default_status);
     
-    $meta = (isset($params['meta']) && is_array($params['meta'])) ? $params['meta'] : array();
     $extra = array(
-        'phone' => sanitize_text_field($params['phone'] ?? ($params['billing_phone'] ?? ($meta['phone'] ?? ''))),
+        'phone' => $phone,
         'company' => sanitize_text_field($params['company'] ?? ($params['billing_company'] ?? ($meta['company'] ?? ''))),
         'whatsapp' => sanitize_text_field($params['whatsapp'] ?? ($meta['whatsapp'] ?? '')),
         'whatsapp_country_code' => sanitize_text_field($params['whatsapp_country_code'] ?? ($meta['whatsapp_country_code'] ?? '')),
@@ -362,6 +412,32 @@ function dms_register_user($request) {
         'email' => $email,
         'message' => 'تم إنشاء الحساب بنجاح'
     );
+}
+
+/**
+ * Normalize an optional international phone number without inventing a value.
+ * Empty and null values are valid; formatting is checked only when supplied.
+ */
+function dms_normalize_optional_phone($value) {
+    if ($value === null) {
+        return '';
+    }
+
+    $raw = trim(sanitize_text_field((string) $value));
+    if ($raw === '') {
+        return '';
+    }
+    if (!preg_match('/^\+?[0-9\s().-]+$/', $raw)) {
+        return new WP_Error('invalid_phone', 'صيغة رقم الهاتف غير صحيحة.', array('status' => 400));
+    }
+
+    $has_plus = strpos($raw, '+') === 0;
+    $digits = preg_replace('/\D+/', '', $raw);
+    $length = strlen($digits);
+    if ($length < 7 || $length > 15) {
+        return new WP_Error('invalid_phone', 'رقم الهاتف يجب أن يتكون من 7 إلى 15 رقماً.', array('status' => 400));
+    }
+    return ($has_plus ? '+' : '') . $digits;
 }
 
 /**
@@ -400,8 +476,15 @@ function dms_submit_job_application($request) {
         sanitize_textarea_field($params['message'] ?? '')
     );
     
-    $sent = wp_mail($to, $subject, $message);
-    if (!$sent) return new WP_Error('email_failed', 'Unable to send job application email.', array('status' => 500));
+    $job_id = dms_queue_email(
+        $to,
+        $subject,
+        $message,
+        array(),
+        array(),
+        'job-application:' . hash('sha256', $ip . '|' . sanitize_email($params['email']) . '|' . $message)
+    );
+    if (!$job_id) return new WP_Error('email_queue_failed', 'Unable to queue job application email.', array('status' => 500));
     
-    return array('success' => true, 'message' => 'Job application submitted successfully');
+    return array('success' => true, 'message' => 'Job application submitted successfully', 'job_id' => $job_id);
 }
