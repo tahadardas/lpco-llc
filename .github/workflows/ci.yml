@@ -37,8 +37,40 @@ jobs:
       - name: Test
         run: flutter test
 
+      - name: Restore Firebase Android configuration
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]]; then
+            echo "::error::Repository secret GOOGLE_SERVICES_JSON_BASE64 is not configured."
+            exit 1
+          fi
+
+          umask 077
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" \
+            | base64 --decode > android/app/google-services.json
+
+          if [[ ! -s android/app/google-services.json ]]; then
+            echo "::error::Decoded google-services.json is empty."
+            exit 1
+          fi
+
+          if ! jq -e --arg package_name "com.lpco.app" \
+            '.client | any(.client_info.android_client_info.package_name == $package_name)' \
+            android/app/google-services.json >/dev/null; then
+            echo "::error::Firebase configuration does not contain Android package com.lpco.app."
+            exit 1
+          fi
+
       - name: Build APK (Debug)
         run: flutter build apk --debug
+
+      - name: Remove Firebase Android configuration
+        if: always()
+        shell: bash
+        run: rm -f android/app/google-services.json
 
   php-quality:
     name: PHP Syntax and Regression
