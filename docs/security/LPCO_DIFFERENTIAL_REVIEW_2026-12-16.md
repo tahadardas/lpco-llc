@@ -48,6 +48,15 @@ The unscoped metadata originated in the initial catalogue implementation and was
 - **Blast radius:** one manual validator called by the shared DMS permission path; all protected REST routes benefit from the same check.
 - **Verification:** valid long-lived token, bad signature, absent algorithm, missing claims, expiry, issuer mismatch, password revocation, missing secret, blank secret, and password-management regression scenarios passed. Focused PHPStan reported zero findings.
 
+## SEC-03 — member object authorization
+
+- **Attacker model:** authenticated back-office user who may legitimately manage customers but must not modify elevated WordPress accounts or assign arbitrary commercial contexts.
+- **Root cause:** route-level `manage_woocommerce`/`manage_options` access was not followed by target-level authorization inside create, update, and delete callbacks.
+- **Fix:** customer accounts retain the established `manage_woocommerce` workflow; elevated and non-customer accounts require both top-level administration and native `edit_user`/`delete_user` capability. Compatibility filters cannot widen access to elevated accounts.
+- **Business integrity:** new price groups, currencies, and account states must match configured values. An unchanged legacy value remains editable, preventing a forced migration or customer-policy change.
+- **Blast radius:** three member mutation callbacks. Read-only member listing and all unrelated administration modules are unchanged.
+- **Verification:** shop-manager/customer compatibility, administrator protection, mixed-role protection, native administrator capability, configured values, invalid values, unchanged legacy values, and callback source guards passed. PHPStan reports the same nine legacy findings as baseline and no new finding.
+
 ## Analysis methodology
 
 - Strategy: surgical review of the P0 pricing-data boundary.

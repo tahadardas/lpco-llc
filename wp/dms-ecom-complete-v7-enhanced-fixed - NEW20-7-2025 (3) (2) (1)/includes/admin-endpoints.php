@@ -504,6 +504,173 @@ if (!function_exists('dms_admin_default_account_status')) {
     }
 }
 
+if (!function_exists('dms_admin_member_customer_roles_v2')) {
+    function dms_admin_member_customer_roles_v2() {
+        $roles = apply_filters('dms_admin_member_customer_roles', array('customer', 'subscriber'));
+        return array_values(array_unique(array_filter(array_map('sanitize_key', (array) $roles))));
+    }
+}
+
+if (!function_exists('dms_admin_member_is_customer_target_v2')) {
+    function dms_admin_member_is_customer_target_v2($user) {
+        if (!$user || empty($user->roles)) {
+            return false;
+        }
+        $roles = array_values(array_unique(array_filter(array_map('sanitize_key', (array) $user->roles))));
+        return !empty($roles) && empty(array_diff($roles, dms_admin_member_customer_roles_v2()));
+    }
+}
+
+if (!function_exists('dms_admin_authorize_member_action_v2')) {
+    /**
+     * Enforce object-level authorization while preserving the existing
+     * manage_woocommerce policy for customer/member accounts.
+     */
+    function dms_admin_authorize_member_action_v2($action, $user = null) {
+        $action = sanitize_key((string) $action);
+        if ($action === 'create') {
+            $allowed = current_user_can('create_users') || current_user_can('manage_woocommerce');
+            $allowed = (bool) apply_filters('dms_admin_member_action_allowed', $allowed, $action, 0, get_current_user_id());
+            return $allowed
+                ? true
+                : new WP_Error('member_create_forbidden', __('ليس لديك صلاحية إنشاء أعضاء', 'dms-ecom'), array('status' => 403));
+        }
+
+        if (!$user || empty($user->ID)) {
+            return new WP_Error('member_not_found', __('العضو غير موجود', 'dms-ecom'), array('status' => 404));
+        }
+
+        $user_id = absint($user->ID);
+        $capability = $action === 'delete' ? 'delete_user' : 'edit_user';
+        $native_allowed = current_user_can($capability, $user_id);
+        $customer_target = dms_admin_member_is_customer_target_v2($user);
+
+        if ($customer_target) {
+            $allowed = $native_allowed || current_user_can('manage_woocommerce');
+        } else {
+            // Non-customer and elevated accounts must remain behind native
+            // WordPress object capabilities and top-level administration.
+            $allowed = current_user_can('manage_options') && $native_allowed;
+        }
+
+        $filtered_allowed = (bool) apply_filters(
+            'dms_admin_member_action_allowed',
+            $allowed,
+            $action,
+            $user_id,
+            get_current_user_id()
+        );
+
+        // Compatibility filters may preserve existing customer-management
+        // roles, but they must never widen access to elevated accounts.
+        $allowed = $customer_target ? $filtered_allowed : ($allowed && $filtered_allowed);
+
+        return $allowed
+            ? true
+            : new WP_Error('member_action_forbidden', __('لا تملك صلاحية تعديل هذا الحساب', 'dms-ecom'), array('status' => 403));
+    }
+}
+
+if (!function_exists('dms_admin_member_allowed_groups_v2')) {
+    function dms_admin_member_allowed_groups_v2() {
+        $configured = get_option('dms_price_categories', array());
+        $groups = array_merge(array('default'), is_array($configured) ? $configured : array());
+        $groups = apply_filters('dms_admin_member_allowed_groups', $groups);
+        return array_values(array_unique(array_filter(array_map('sanitize_text_field', (array) $groups), function ($value) {
+            return $value !== '';
+        })));
+    }
+}
+
+if (!function_exists('dms_admin_member_allowed_currencies_v2')) {
+    function dms_admin_member_allowed_currencies_v2() {
+        $currencies = class_exists('DMS_Pricing_Service')
+            ? DMS_Pricing_Service::allowed_currencies()
+            : array('syp', 'usd');
+        $currencies = apply_filters('dms_admin_member_allowed_currencies', $currencies);
+        return array_values(array_unique(array_filter(array_map(function ($value) {
+            return strtolower(sanitize_key((string) $value));
+        }, (array) $currencies))));
+    }
+}
+
+if (!function_exists('dms_admin_member_allowed_statuses_v2')) {
+    function dms_admin_member_allowed_statuses_v2() {
+        $statuses = apply_filters(
+            'dms_admin_member_allowed_statuses',
+            array('جديد', 'مؤكد', 'قيد المراجعة', dms_admin_default_account_status())
+        );
+        return array_values(array_unique(array_filter(array_map('sanitize_text_field', (array) $statuses), function ($value) {
+            return $value !== '';
+        })));
+    }
+}
+
+if (!function_exists('dms_admin_member_match_allowed_value_v2')) {
+    function dms_admin_member_match_allowed_value_v2($value, $allowed, $current = '') {
+        $value = sanitize_text_field((string) $value);
+        $needle = strtolower($value);
+        foreach ((array) $allowed as $candidate) {
+            $candidate = sanitize_text_field((string) $candidate);
+            if ($candidate !== '' && strtolower($candidate) === $needle) {
+                return $candidate;
+            }
+        }
+        if ($current !== '' && strtolower((string) $current) === $needle) {
+            // Preserve a legacy value already assigned to this account without
+            // allowing it to be assigned to a different customer.
+            return (string) $current;
+        }
+        return null;
+    }
+}
+
+if (!function_exists('dms_admin_validate_member_business_fields_v2')) {
+    function dms_admin_validate_member_business_fields_v2($body, $user_id = 0, $creating = false) {
+        $body = is_array($body) ? $body : array();
+        $user_id = absint($user_id);
+        $validated = array();
+        $specs = array(
+            'group' => array(
+                'default' => 'default',
+                'meta_key' => 'dms_user_group',
+                'allowed' => dms_admin_member_allowed_groups_v2(),
+                'error' => 'invalid_price_group',
+                'message' => __('مجموعة الأسعار المحددة غير صالحة', 'dms-ecom'),
+            ),
+            'currency' => array(
+                'default' => 'syp',
+                'meta_key' => 'dms_user_currency',
+                'allowed' => dms_admin_member_allowed_currencies_v2(),
+                'error' => 'invalid_currency',
+                'message' => __('عملة الحساب المحددة غير صالحة', 'dms-ecom'),
+            ),
+            'account_status' => array(
+                'default' => dms_admin_default_account_status(),
+                'meta_key' => 'dms_account_status',
+                'allowed' => dms_admin_member_allowed_statuses_v2(),
+                'error' => 'invalid_account_status',
+                'message' => __('حالة الحساب المحددة غير صالحة', 'dms-ecom'),
+            ),
+        );
+
+        foreach ($specs as $key => $spec) {
+            if (!$creating && !array_key_exists($key, $body)) {
+                continue;
+            }
+            $raw = array_key_exists($key, $body) ? $body[$key] : $spec['default'];
+            $current = $user_id > 0 ? (string) get_user_meta($user_id, $spec['meta_key'], true) : '';
+            $matched = dms_admin_member_match_allowed_value_v2($raw, $spec['allowed'], $current);
+            if ($matched === null) {
+                return new WP_Error($spec['error'], $spec['message'], array('status' => 400));
+            }
+            $validated[$key] = $key === 'currency' ? strtolower($matched) : $matched;
+        }
+
+        return $validated;
+    }
+}
+
 if (!function_exists('dms_admin_module_capability_rows')) {
     function dms_admin_module_capability_rows() {
         return array(
@@ -2084,12 +2251,20 @@ if (!function_exists('dms_admin_get_member_details_v2')) {
 
 if (!function_exists('dms_admin_create_member_v2')) {
     function dms_admin_create_member_v2(WP_REST_Request $request) {
+        $authorization = dms_admin_authorize_member_action_v2('create');
+        if (is_wp_error($authorization)) {
+            return $authorization;
+        }
+
         $body = dms_admin_request_body_v2($request);
         $username = sanitize_user((string) ($body['username'] ?? $body['user_login'] ?? ''));
         $email = sanitize_email((string) ($body['email'] ?? $body['user_email'] ?? ''));
         $password = (string) ($body['password'] ?? wp_generate_password(12, true, true));
-        $group = dms_admin_safe_string($body['group'] ?? 'default');
-        $account_status = dms_admin_safe_string($body['account_status'] ?? dms_admin_default_account_status());
+
+        $business_fields = dms_admin_validate_member_business_fields_v2($body, 0, true);
+        if (is_wp_error($business_fields)) {
+            return $business_fields;
+        }
 
         if ($username === '' || $email === '') {
             return new WP_Error('missing_fields', __('اسم المستخدم والبريد الإلكتروني مطلوبان', 'dms-ecom'), array('status' => 400));
@@ -2117,9 +2292,9 @@ if (!function_exists('dms_admin_create_member_v2')) {
         );
         wp_update_user($update_data);
 
-        update_user_meta($user_id, 'dms_user_group', $group === '' ? 'default' : $group);
-        update_user_meta($user_id, 'dms_account_status', $account_status);
-        update_user_meta($user_id, 'dms_user_currency', strtolower(sanitize_text_field((string) ($body['currency'] ?? 'syp'))));
+        update_user_meta($user_id, 'dms_user_group', $business_fields['group']);
+        update_user_meta($user_id, 'dms_account_status', $business_fields['account_status']);
+        update_user_meta($user_id, 'dms_user_currency', $business_fields['currency']);
         update_user_meta($user_id, 'billing_phone', sanitize_text_field((string) ($body['phone'] ?? '')));
         update_user_meta($user_id, 'account_whatsapp', sanitize_text_field((string) ($body['phone'] ?? '')));
         update_user_meta($user_id, 'account_governorate', sanitize_text_field((string) ($body['governorate'] ?? '')));
@@ -2148,7 +2323,16 @@ if (!function_exists('dms_admin_update_member_v2')) {
             return new WP_Error('member_not_found', __('العضو غير موجود', 'dms-ecom'), array('status' => 404));
         }
 
+        $authorization = dms_admin_authorize_member_action_v2('update', $user);
+        if (is_wp_error($authorization)) {
+            return $authorization;
+        }
+
         $body = dms_admin_request_body_v2($request);
+        $business_fields = dms_admin_validate_member_business_fields_v2($body, $user_id, false);
+        if (is_wp_error($business_fields)) {
+            return $business_fields;
+        }
         $update_data = array('ID' => $user_id);
 
         if (array_key_exists('email', $body) || array_key_exists('user_email', $body)) {
@@ -2181,9 +2365,6 @@ if (!function_exists('dms_admin_update_member_v2')) {
         }
 
         $meta_fields = array(
-            'group' => array('dms_user_group'),
-            'account_status' => array('dms_account_status'),
-            'currency' => array('dms_user_currency'),
             'phone' => array('billing_phone', 'account_whatsapp'),
             'governorate' => array('account_governorate', 'billing_state'),
             'address' => array('billing_address_1', 'address'),
@@ -2200,6 +2381,15 @@ if (!function_exists('dms_admin_update_member_v2')) {
             }
         }
 
+        $business_meta_keys = array(
+            'group' => 'dms_user_group',
+            'account_status' => 'dms_account_status',
+            'currency' => 'dms_user_currency',
+        );
+        foreach ($business_fields as $payload_key => $value) {
+            update_user_meta($user_id, $business_meta_keys[$payload_key], $value);
+        }
+
         $fresh = get_userdata($user_id);
         return dms_admin_action_response(
             'تم تحديث العضو بنجاح.',
@@ -2211,11 +2401,17 @@ if (!function_exists('dms_admin_update_member_v2')) {
 if (!function_exists('dms_admin_delete_member_v2')) {
     function dms_admin_delete_member_v2(WP_REST_Request $request) {
         $user_id = (int) $request['id'];
-        if ($user_id <= 0 || !get_userdata($user_id)) {
+        $user = $user_id > 0 ? get_userdata($user_id) : null;
+        if (!$user) {
             return new WP_Error('member_not_found', __('العضو غير موجود', 'dms-ecom'), array('status' => 404));
         }
         if (get_current_user_id() === $user_id) {
             return new WP_Error('self_delete', __('لا يمكنك حذف حسابك الحالي من هنا', 'dms-ecom'), array('status' => 400));
+        }
+
+        $authorization = dms_admin_authorize_member_action_v2('delete', $user);
+        if (is_wp_error($authorization)) {
+            return $authorization;
         }
 
         require_once ABSPATH . 'wp-admin/includes/user.php';
