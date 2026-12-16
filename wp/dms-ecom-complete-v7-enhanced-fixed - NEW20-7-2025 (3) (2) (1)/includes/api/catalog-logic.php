@@ -233,111 +233,41 @@ function dms_ecom_get_request_user_context($request, $is_guest) {
 
 if (!function_exists('dms_ecom_unit_price_bucket')) {
 function dms_ecom_unit_price_bucket($dms_prices, $group = 'default') {
-    if (!is_array($dms_prices) || empty($dms_prices)) return array();
-    $group = is_string($group) ? trim($group) : '';
-    if ($group !== '' && isset($dms_prices[$group]) && is_array($dms_prices[$group])) return $dms_prices[$group];
-    if (isset($dms_prices['default']) && is_array($dms_prices['default'])) return $dms_prices['default'];
-    foreach ($dms_prices as $candidate) if (is_array($candidate)) return $candidate;
-    return array();
+    return class_exists('DMS_Pricing_Service')
+        ? DMS_Pricing_Service::price_bucket($dms_prices, $group)
+        : array();
 }
 }
 
 if (!function_exists('dms_ecom_resolve_unit_presentation')) {
 function dms_ecom_resolve_unit_presentation($dms_prices, $active_group = 'default') {
-    $default_bucket = dms_ecom_unit_price_bucket($dms_prices, 'default');
-    $active_bucket = dms_ecom_unit_price_bucket($dms_prices, $active_group);
-
-    $piece_name = function_exists('sanitize_text_field') ? sanitize_text_field($default_bucket['box_unit_name'] ?? '') : ($default_bucket['box_unit_name'] ?? '');
-    if ($piece_name === '') $piece_name = function_exists('sanitize_text_field') ? sanitize_text_field($active_bucket['box_unit_name'] ?? '') : ($active_bucket['box_unit_name'] ?? '');
-    if ($piece_name === '') $piece_name = 'قطعة';
-
-    $package_name = function_exists('sanitize_text_field') ? sanitize_text_field($default_bucket['package_unit_name'] ?? '') : ($default_bucket['package_unit_name'] ?? '');
-    if ($package_name === '') $package_name = function_exists('sanitize_text_field') ? sanitize_text_field($active_bucket['package_unit_name'] ?? '') : ($active_bucket['package_unit_name'] ?? '');
-    if ($package_name === '') $package_name = 'طرد';
-
-    $piece_pieces = absint($default_bucket['box_pieces_count'] ?? 0);
-    if ($piece_pieces <= 0) $piece_pieces = absint($active_bucket['box_pieces_count'] ?? 0);
-    if ($piece_pieces <= 0) $piece_pieces = 1;
-
-    $package_pieces = absint($default_bucket['package_pieces_count'] ?? 0);
-    if ($package_pieces <= 0) $package_pieces = absint($active_bucket['package_pieces_count'] ?? 0);
-
-    return array(
-        'piece_name' => $piece_name,
-        'piece_pieces' => $piece_pieces,
-        'package_name' => $package_name,
-        'package_pieces' => $package_pieces,
-    );
+    return class_exists('DMS_Pricing_Service')
+        ? DMS_Pricing_Service::unit_presentation($dms_prices, $active_group)
+        : array('piece_name' => 'قطعة', 'piece_pieces' => 1, 'package_name' => 'طرد', 'package_pieces' => 0);
 }
 }
 
 if (!function_exists('dms_ecom_resolve_piece_price')) {
 function dms_ecom_resolve_piece_price($product, $dms_prices, $group, $currency, $is_guest) {
-    $fallback = method_exists($product, 'get_price') ? floatval($product->get_price()) : 0;
-    if ($fallback <= 0 && method_exists($product, 'get_regular_price')) $fallback = floatval($product->get_regular_price());
-    if ($is_guest) return $fallback;
-
-    $bucket = dms_ecom_unit_price_bucket($dms_prices, $group);
-    $price_key = strtolower((string) $currency) === 'usd' ? 'usd_piece' : 'syp_piece';
-    $piece_price = floatval($bucket[$price_key] ?? 0);
-    if ($piece_price <= 0) $piece_price = floatval($bucket['price'] ?? 0);
-    if ($piece_price <= 0) $piece_price = $fallback;
-    return $piece_price;
+    return class_exists('DMS_Pricing_Service')
+        ? DMS_Pricing_Service::resolve_piece_price($product, $dms_prices, $group, $currency, $is_guest)
+        : 0;
 }
 }
 
 if (!function_exists('dms_ecom_resolve_package_price')) {
 function dms_ecom_resolve_package_price($piece_price, $dms_prices, $group, $currency, $package_pieces) {
-    $bucket = dms_ecom_unit_price_bucket($dms_prices, $group);
-    $package_keys = strtolower((string) $currency) === 'usd' ? array('usd_pack', 'usd_package') : array('syp_pack', 'syp_package');
-    $package_price = 0;
-    foreach ($package_keys as $package_key) {
-        $candidate = floatval($bucket[$package_key] ?? 0);
-        if ($candidate > 0) { $package_price = $candidate; break; }
-    }
-    if ($package_price <= 0 && $piece_price > 0 && $package_pieces > 0) $package_price = $piece_price * $package_pieces;
-    return $package_price;
+    return class_exists('DMS_Pricing_Service')
+        ? DMS_Pricing_Service::resolve_package_price($piece_price, $dms_prices, $group, $currency, $package_pieces)
+        : 0;
 }
 }
 
 if (!function_exists('dms_ecom_build_unit_options_payload')) {
 function dms_ecom_build_unit_options_payload($product_id, $product, $dms_prices, $current_group, $current_currency, $is_guest) {
-    $presentation = dms_ecom_resolve_unit_presentation($dms_prices, $current_group);
-    $piece_price = dms_ecom_resolve_piece_price($product, $dms_prices, $current_group, $current_currency, $is_guest);
-    $unit_options = array();
-
-    if ($piece_price > 0) {
-        $unit_options[] = array(
-            'type' => 'piece',
-            'name' => $presentation['piece_name'],
-            'pieces_count' => $presentation['piece_pieces'],
-            'price' => $piece_price,
-            'currency' => $current_currency,
-        );
-    }
-
-    $package_pieces = absint($presentation['package_pieces']);
-    $package_price = dms_ecom_resolve_package_price($piece_price, $dms_prices, $current_group, $current_currency, $package_pieces);
-    if ($piece_price > 0 && $package_pieces > 0 && $package_price > 0 && abs(floatval($package_price) - floatval($piece_price)) > 0.00001) {
-        $unit_options[] = array(
-            'type' => 'package',
-            'name' => $presentation['package_name'],
-            'pieces_count' => $package_pieces,
-            'price' => $package_price,
-            'currency' => $current_currency,
-        );
-    }
-
-    if (!empty($unit_options) && function_exists('dms_get_unit_label_display')) {
-        foreach ($unit_options as &$unit_option) {
-            $labels = dms_get_unit_label_display($product_id, $unit_option['type'] ?? '', 'api', $unit_option['name'] ?? '', $unit_option['pieces_count'] ?? null, '');
-            $unit_option['label_display_ar'] = (string) ($labels['ar'] ?? '');
-            $unit_option['label_display_en'] = (string) ($labels['en'] ?? '');
-        }
-        unset($unit_option);
-    }
-
-    return $unit_options;
+    return class_exists('DMS_Pricing_Service')
+        ? DMS_Pricing_Service::product_unit_options($product_id, $product, $dms_prices, $current_group, $current_currency, $is_guest)
+        : array();
 }
 }
 

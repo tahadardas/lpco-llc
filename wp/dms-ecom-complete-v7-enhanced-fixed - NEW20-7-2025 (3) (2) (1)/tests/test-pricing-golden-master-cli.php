@@ -178,6 +178,52 @@ golden_expect_same(
 	'custom USD derived package'
 );
 
+golden_expect_same(
+	array(
+		array(
+			'type' => 'piece', 'name' => 'قطعة', 'pieces_count' => 1,
+			'price' => 75.0, 'currency' => 'syp',
+		),
+	),
+	DMS_Pricing_Service::product_unit_options( 102, $mock_products[102], array(), 'default', 'syp', true ),
+	'guest catalogue discount quote'
+);
+golden_expect_same(
+	array(
+		array(
+			'type' => 'piece', 'name' => 'قطعة', 'pieces_count' => 1,
+			'price' => 90.0, 'currency' => 'syp',
+		),
+		array(
+			'type' => 'package', 'name' => 'طرد', 'pieces_count' => 10,
+			'price' => 850.0, 'currency' => 'syp',
+		),
+	),
+	DMS_Pricing_Service::product_unit_options( 103, $mock_products[103], $mock_product_meta[103]['_dms_prices'], 'wholesale', 'syp', false ),
+	'wholesale catalogue quote'
+);
+golden_expect_same(
+	array(
+		array(
+			'type' => 'piece', 'name' => 'قطعة', 'pieces_count' => 1,
+			'price' => 3.25, 'currency' => 'usd',
+		),
+		array(
+			'type' => 'package', 'name' => 'علبة', 'pieces_count' => 6,
+			'price' => 19.5, 'currency' => 'usd',
+		),
+	),
+	DMS_Pricing_Service::product_unit_options( 105, $mock_products[105], $mock_product_meta[105]['_dms_prices'], 'custom', 'usd', false ),
+	'custom catalogue quote'
+);
+
+$catalog_source = file_get_contents( __DIR__ . '/../includes/api/catalog-logic.php' );
+golden_expect_same(
+	1,
+	substr_count( (string) $catalog_source, 'DMS_Pricing_Service::product_unit_options' ),
+	'catalogue delegates unit options to canonical pricing service'
+);
+
 if ( ! empty( $failures ) ) {
 	foreach ( $failures as $failure ) {
 		fwrite( STDERR, "FAIL: {$failure}\n" );

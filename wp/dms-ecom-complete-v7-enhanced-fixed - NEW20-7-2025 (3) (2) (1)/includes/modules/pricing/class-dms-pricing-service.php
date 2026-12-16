@@ -190,6 +190,89 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 			return array( $group => $scoped );
 		}
 
+		/**
+		 * Build the canonical catalogue/cart unit quote for one product.
+		 *
+		 * @return array<int,array<string,mixed>>
+		 */
+		public static function product_unit_options( $product_id, $product, $matrix, $group, $currency, $is_guest = false ) {
+			$product_id   = absint( $product_id );
+			$matrix       = is_array( $matrix ) ? $matrix : array();
+			$group        = self::normalize_group( $group );
+			$currency     = self::normalize_currency( $currency );
+			$presentation = self::unit_presentation( $matrix, $group );
+			$piece_price  = self::resolve_piece_price( $product, $matrix, $group, $currency, $is_guest );
+			$options      = array();
+
+			if ( $piece_price > 0 ) {
+				$options[] = array(
+					'type'         => 'piece',
+					'name'         => $presentation['piece_name'],
+					'pieces_count' => $presentation['piece_pieces'],
+					'price'        => $piece_price,
+					'currency'     => $currency,
+				);
+			}
+
+			$package_pieces = absint( $presentation['package_pieces'] );
+			$package_price  = self::resolve_package_price( $piece_price, $matrix, $group, $currency, $package_pieces );
+			if ( $piece_price > 0 && $package_pieces > 0 && $package_price > 0 && abs( floatval( $package_price ) - floatval( $piece_price ) ) > 0.00001 ) {
+				$options[] = array(
+					'type'         => 'package',
+					'name'         => $presentation['package_name'],
+					'pieces_count' => $package_pieces,
+					'price'        => $package_price,
+					'currency'     => $currency,
+				);
+			}
+
+			if ( ! empty( $options ) && function_exists( 'dms_get_unit_label_display' ) ) {
+				foreach ( $options as &$option ) {
+					$labels = dms_get_unit_label_display( $product_id, $option['type'], 'api', $option['name'], $option['pieces_count'], '' );
+					$option['label_display_ar'] = (string) ( $labels['ar'] ?? '' );
+					$option['label_display_en'] = (string) ( $labels['en'] ?? '' );
+				}
+				unset( $option );
+			}
+
+			return $options;
+		}
+
+		public static function resolve_piece_price( $product, $matrix, $group, $currency, $is_guest = false ) {
+			$fallback = method_exists( $product, 'get_price' ) ? floatval( $product->get_price() ) : 0;
+			if ( $fallback <= 0 && method_exists( $product, 'get_regular_price' ) ) {
+				$fallback = floatval( $product->get_regular_price() );
+			}
+			if ( $is_guest ) {
+				return $fallback;
+			}
+
+			$bucket      = self::price_bucket( $matrix, $group );
+			$currency    = self::normalize_currency( $currency );
+			$piece_key   = $currency === 'usd' ? 'usd_piece' : 'syp_piece';
+			$piece_price = floatval( $bucket[ $piece_key ] ?? 0 );
+			if ( $piece_price <= 0 ) {
+				$piece_price = floatval( $bucket['price'] ?? 0 );
+			}
+			return $piece_price > 0 ? $piece_price : $fallback;
+		}
+
+		public static function resolve_package_price( $piece_price, $matrix, $group, $currency, $package_pieces ) {
+			$bucket       = self::price_bucket( $matrix, $group );
+			$currency     = self::normalize_currency( $currency );
+			$package_keys = $currency === 'usd'
+				? array( 'usd_pack', 'usd_package' )
+				: array( 'syp_pack', 'syp_package' );
+			foreach ( $package_keys as $key ) {
+				$candidate = floatval( $bucket[ $key ] ?? 0 );
+				if ( $candidate > 0 ) {
+					return $candidate;
+				}
+			}
+			$pieces = absint( $package_pieces );
+			return $piece_price > 0 && $pieces > 0 ? $piece_price * $pieces : 0;
+		}
+
 		private static function is_group_allowed( $group ) {
 			$configured = function_exists( 'get_option' ) ? get_option( 'dms_price_categories', array() ) : array();
 			if ( ! is_array( $configured ) || empty( $configured ) ) {
@@ -288,9 +371,11 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 
 			$matrix       = get_post_meta( $product_id, '_dms_prices', true );
 			$matrix       = is_array( $matrix ) ? $matrix : array();
-			$bucket       = self::price_bucket( $matrix, $context['group'] );
 			$presentation = self::unit_presentation( $matrix, $context['group'] );
-			$unit_price   = self::resolve_unit_price( $product, $bucket, $context['currency'], $unit_type, $presentation );
+			$piece_price  = self::resolve_piece_price( $product, $matrix, $context['group'], $context['currency'], false );
+			$unit_price   = $unit_type === 'package'
+				? self::resolve_package_price( $piece_price, $matrix, $context['group'], $context['currency'], $presentation['package_pieces'] )
+				: $piece_price;
 
 			if ( $unit_price <= 0 ) {
 				return new WP_Error(
@@ -350,7 +435,7 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 			return '';
 		}
 
-		private static function price_bucket( $matrix, $group ) {
+		public static function price_bucket( $matrix, $group ) {
 			if ( ! is_array( $matrix ) || empty( $matrix ) ) {
 				return array();
 			}
@@ -368,7 +453,7 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 			return array();
 		}
 
-		private static function unit_presentation( $matrix, $group ) {
+		public static function unit_presentation( $matrix, $group ) {
 			$active   = self::price_bucket( $matrix, $group );
 			$defaults = self::price_bucket( $matrix, self::DEFAULT_GROUP );
 
@@ -383,36 +468,6 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 				'package_name'   => $package_name,
 				'package_pieces' => $package_pieces,
 			);
-		}
-
-		private static function resolve_unit_price( $product, $bucket, $currency, $unit_type, $presentation ) {
-			$currency    = self::normalize_currency( $currency );
-			$piece_key   = $currency === 'usd' ? 'usd_piece' : 'syp_piece';
-			$piece_price = floatval( $bucket[ $piece_key ] ?? 0 );
-			if ( $piece_price <= 0 ) {
-				$piece_price = floatval( $bucket['price'] ?? 0 );
-			}
-			if ( $piece_price <= 0 && method_exists( $product, 'get_price' ) ) {
-				$piece_price = floatval( $product->get_price() );
-			}
-			if ( $piece_price <= 0 && method_exists( $product, 'get_regular_price' ) ) {
-				$piece_price = floatval( $product->get_regular_price() );
-			}
-			if ( $unit_type === 'piece' ) {
-				return $piece_price;
-			}
-
-			$package_keys = $currency === 'usd'
-			? array( 'usd_pack', 'usd_package' )
-			: array( 'syp_pack', 'syp_package' );
-			foreach ( $package_keys as $key ) {
-				$candidate = floatval( $bucket[ $key ] ?? 0 );
-				if ( $candidate > 0 ) {
-					return $candidate;
-				}
-			}
-			$pieces = absint( $presentation['package_pieces'] ?? 0 );
-			return $piece_price > 0 && $pieces > 0 ? $piece_price * $pieces : 0;
 		}
 
 		private static function client_unit_price( $item, $meta_lookup ) {

@@ -113,6 +113,15 @@ The unscoped metadata originated in the initial catalogue implementation and was
 - **Blast radius:** only native invoice Share. Service PDFs already stay in memory and are unchanged.
 - **Verification:** a regression test checks byte identity, MIME-backed in-memory transport, filename, subject, and the absence of a persistent source path. Focused analysis and all 203 Flutter tests pass.
 
+## BIZ-01 — canonical catalogue and order pricing
+
+- **Failure model:** independent catalogue and order implementations could diverge after a maintenance change, showing a customer one price while order preflight authoritatively accepts another.
+- **Baseline contract:** an executable golden master first captured guest discounted WooCommerce fallback, authenticated price-group and currency selection, piece/package units, explicit and derived package prices, variation fallback, aliases and line totals.
+- **Fix:** catalogue compatibility functions and the V2 product DTO path now delegate to the same `DMS_Pricing_Service` methods used by order preflight. Existing helper names and payload envelopes remain available to callers.
+- **Business compatibility:** no stored price, configured group, currency policy, rounding rule, WooCommerce sale price, unit label or client payload field was migrated or rewritten. Guest and authenticated fallbacks are preserved by the golden-master assertions.
+- **Blast radius:** server-side price resolution only. Cart persistence, order creation, warehouse routing, payment, authentication and the Flutter UI are unchanged.
+- **Verification:** all 20 DMS CLI suites and the extended pricing golden master pass. PHP syntax passes, and focused PHPStan has no new finding relative to the fixed baseline.
+
 ## Analysis methodology
 
 - Strategy: surgical review of each completed P0 boundary against the fixed baseline.
