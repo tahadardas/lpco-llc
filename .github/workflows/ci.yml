@@ -134,12 +134,40 @@ jobs:
           set -euo pipefail
           plugin_dir="wp/dms-ecom-complete-v7-enhanced-fixed - NEW20-7-2025 (3) (2) (1)"
           target="$RUNNER_TEMP/wordpress/wp-content/plugins/lpco-commerce"
+          activation_log="$RUNNER_TEMP/lpco-commerce-activation.log"
           cp -R "$GITHUB_WORKSPACE/$plugin_dir" "$target"
           cd "$RUNNER_TEMP/wordpress"
-          wp plugin activate lpco-commerce
+
+          echo "WooCommerce status before LPCO activation:"
+          wp plugin get woocommerce --fields=name,status,version --format=json
+          if ! wp plugin is-active woocommerce; then
+            echo "WooCommerce is not active; LPCO cannot bootstrap." >&2
+            exit 1
+          fi
+
+          set +e
+          wp --debug plugin activate lpco-commerce >"$activation_log" 2>&1
+          activation_exit=$?
+          set -e
+
+          echo "LPCO activation exit code: $activation_exit"
+          echo "Last LPCO activation log lines:"
+          tail -n 120 "$activation_log"
+          echo "LPCO plugin status after activation:"
+          wp plugin get lpco-commerce --fields=name,status,version --format=json || true
+          echo "WordPress active_plugins after activation:"
+          wp eval 'echo wp_json_encode(get_option("active_plugins", array()), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;'
+
+          if [ "$activation_exit" -ne 0 ] || ! wp plugin is-active lpco-commerce; then
+            echo "LPCO activation did not persist; REST V2 cannot be registered." >&2
+            exit 1
+          fi
+
           wp eval '
             $health = rest_do_request(new WP_REST_Request("GET", "/dms/v2/health"));
             $health_data = $health->get_data();
+            fwrite(STDOUT, "V2 health status: " . $health->get_status() . "\n");
+            fwrite(STDOUT, "V2 health data: " . wp_json_encode($health_data, JSON_UNESCAPED_SLASHES) . "\n");
             if ($health->get_status() !== 200 || !is_array($health_data) || ($health_data["status"] ?? "") !== "ok") {
                 fwrite(STDERR, "V2 health contract failed\n");
                 exit(1);
@@ -148,6 +176,8 @@ jobs:
             $home_request->set_param("guest", 1);
             $home = rest_do_request($home_request);
             $home_data = $home->get_data();
+            fwrite(STDOUT, "V2 home-bootstrap status: " . $home->get_status() . "\n");
+            fwrite(STDOUT, "V2 home-bootstrap keys: " . wp_json_encode(is_array($home_data) ? array_keys($home_data) : $home_data, JSON_UNESCAPED_SLASHES) . "\n");
             if ($home->get_status() !== 200 || !is_array($home_data) || !array_key_exists("catalog_revision", $home_data)) {
                 fwrite(STDERR, "V2 home-bootstrap contract failed\n");
                 exit(1);
