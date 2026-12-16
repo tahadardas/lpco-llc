@@ -13,12 +13,28 @@ import 'package:lpco_llc/features/auth/data/models/user_model.dart';
 import 'package:lpco_llc/features/products/data/repositories/product_repository.dart';
 
 class AuthRepository {
-  final DioClient _client = DioClient();
-  final Dio _dio = DioClient().dio;
-  final StorageService _storageService = StorageService();
-  final SessionManager _sessionManager = SessionManager();
-  final ReachabilityService _reachabilityService = ReachabilityService();
-  final ProductRepository _productRepository = ProductRepository();
+  final DioClient _client;
+  final Dio _dio;
+  final StorageService _storageService;
+  final SessionManager _sessionManager;
+  final ReachabilityService _reachabilityService;
+  final ProductRepository _productRepository;
+
+  AuthRepository({
+    DioClient? client,
+    Dio? dio,
+    StorageService? storageService,
+    SessionManager? sessionManager,
+    ReachabilityService? reachabilityService,
+    ProductRepository? productRepository,
+  }) : _client = client ?? DioClient(),
+       _dio = dio ?? (client ?? DioClient()).dio,
+       _storageService = storageService ?? StorageService(),
+       _sessionManager = sessionManager ?? SessionManager(),
+       _reachabilityService = reachabilityService ?? ReachabilityService(),
+       _productRepository =
+           productRepository ??
+           ProductRepository(dioClient: client ?? DioClient());
 
   Future<UserModel> login(String username, String password) async {
     try {
@@ -50,14 +66,7 @@ class AuthRepository {
           throw Exception('Unable to resolve authenticated user id');
         }
 
-        await _storageService.saveToken(token);
-        late final UserModel profile;
-        try {
-          profile = await getUserData(userId, authToken: token);
-        } catch (_) {
-          await _storageService.deleteToken();
-          rethrow;
-        }
+        final profile = await getUserData(userId, authToken: token);
 
         await _sessionManager.persistAuthenticatedSession(
           token: token,
@@ -97,12 +106,19 @@ class AuthRepository {
       '/dms/v1/user/$userId',
       options: normalizedToken.isEmpty
           ? null
-          : Options(
-              headers: <String, dynamic>{
-                'Authorization': 'Bearer $normalizedToken',
-              },
-              extra: const <String, dynamic>{'skipAuth': true},
-            ),
+          : _client
+                .buildNoCacheOptions(
+                  skipAuth: true,
+                  skipDeviceToken: true,
+                  extra: const <String, dynamic>{
+                    'allowExplicitAuthorization': true,
+                  },
+                )
+                .copyWith(
+                  headers: <String, dynamic>{
+                    'Authorization': 'Bearer $normalizedToken',
+                  },
+                ),
     );
     final json = ApiContract.expectMap(
       response.data,

@@ -4,7 +4,7 @@
  * إدارة وتعيين كلمات المرور للزبائن والتجار مباشرة من لوحة التحكم
  *
  * @package LPCO_Commerce
- * @version 7.1.0
+ * @version 7.1.1
  */
 
 if (!defined('ABSPATH')) {

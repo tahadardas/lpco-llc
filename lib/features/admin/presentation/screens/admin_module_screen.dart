@@ -38,6 +38,8 @@ class AdminModuleScreen extends StatelessWidget {
         return const AdminReviewsScreen();
       case 'ordering':
         return const AdminOrderingScreen();
+      case 'brand-ordering':
+        return const AdminBrandOrderingScreen();
       case 'brand-category-layout':
         return const AdminBrandCategoryLayoutScreen();
       default:

@@ -21,9 +21,12 @@ class AdminDiscoveryResult {
 }
 
 class AdminRepository {
-  AdminRepository({Dio? dio}) : _dio = dio ?? DioClient().dio;
+  AdminRepository({Dio? dio})
+    : _dio = dio ?? DioClient().dio,
+      _usesSharedDio = dio == null;
 
   final Dio _dio;
+  final bool _usesSharedDio;
 
   Future<AdminDiscoveryResult> discoverModules({
     bool forceRefresh = false,
@@ -47,7 +50,12 @@ class AdminRepository {
       };
 
       final modules = kAdminModuleDefinitions.map((definition) {
-        final capability = byId[definition.id];
+        final directCapability = byId[definition.id];
+        final capability =
+            directCapability ??
+            (definition.kind == AdminModuleKind.brandOrdering
+                ? byId['ordering']
+                : null);
         if (capability == null) {
           return definition.copyWith(
             support: AdminModuleSupport.unavailable,
@@ -56,7 +64,8 @@ class AdminRepository {
           );
         }
         return definition.copyWith(
-          title: _string(capability['title']).isEmpty
+          title:
+              directCapability == null || _string(capability['title']).isEmpty
               ? definition.title
               : _string(capability['title']),
           support: AdminModuleSupportX.fromApi(_string(capability['support'])),
@@ -520,9 +529,32 @@ class AdminRepository {
   }
 
   Future<AdminOrderingConfigModel> fetchOrderingConfig() async {
-    final response = await _dio.get('/dms/v1/admin/ordering');
-    final payload = _map(response.data, endpoint: '/dms/v1/admin/ordering');
-    return AdminOrderingConfigModel.fromJson(_detail(payload));
+    return _fetchOrderingConfig();
+  }
+
+  Future<AdminOrderingConfigModel> fetchBrandOrderingConfig() async {
+    return _fetchOrderingConfig(
+      queryParameters: const <String, dynamic>{'scope': 'brands'},
+    );
+  }
+
+  Future<AdminOrderingConfigModel> _fetchOrderingConfig({
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    const endpoint = '/dms/v1/admin/ordering';
+    try {
+      final response = await _dio.get(
+        endpoint,
+        queryParameters: queryParameters,
+        options: _adminOptions(),
+      );
+      _logAdminApiResponse(endpoint, response);
+      final payload = _map(response.data, endpoint: endpoint);
+      return AdminOrderingConfigModel.fromJson(_detail(payload));
+    } catch (error) {
+      _logAdminApiError(endpoint, error);
+      rethrow;
+    }
   }
 
   Future<AdminOrderingConfigModel> updateOrderingConfig(
@@ -531,12 +563,48 @@ class AdminRepository {
     final response = await _dio.post(
       '/dms/v1/admin/ordering',
       data: config.toJson(),
+      options: _adminOptions(),
     );
     final payload = _map(response.data, endpoint: '/dms/v1/admin/ordering');
     final data = _actionData(payload);
     return AdminOrderingConfigModel.fromJson(<String, dynamic>{
       'config': data['ordering'],
     });
+  }
+
+  Future<void> updateHomeCategoryOrder(List<int> categoryIds) async {
+    final expectedOrder = categoryIds
+        .where((id) => id > 0)
+        .toSet()
+        .toList(growable: false);
+    final current = await fetchOrderingConfig();
+    final saved = await updateOrderingConfig(
+      current.copyWith(categories: expectedOrder),
+    );
+    if (!listEquals(saved.categories, expectedOrder)) {
+      throw const FormatException(
+        'Home category ordering save response verification failed',
+      );
+    }
+  }
+
+  Future<void> updateHomeBrandOrder(
+    List<int> brandIds, {
+    AdminOrderingConfigModel? currentConfig,
+  }) async {
+    final expectedOrder = brandIds
+        .where((id) => id > 0)
+        .toSet()
+        .toList(growable: false);
+    final current = currentConfig ?? await fetchBrandOrderingConfig();
+    final saved = await updateOrderingConfig(
+      current.copyWith(brands: expectedOrder),
+    );
+    if (!listEquals(saved.brands, expectedOrder)) {
+      throw const FormatException(
+        'Home brand ordering save response verification failed',
+      );
+    }
   }
 
   Future<AdminPagedResponse<AdminProductModel>> fetchProducts({
@@ -704,6 +772,7 @@ class AdminRepository {
       'products': <String>['/dms/v1/admin/products'],
       'reviews': <String>['/dms/v1/admin/reviews'],
       'ordering': <String>['/dms/v1/admin/ordering'],
+      'brand-ordering': <String>['/dms/v1/admin/ordering'],
     };
 
     return kAdminModuleDefinitions.map((definition) {
@@ -782,6 +851,9 @@ class AdminRepository {
   }
 
   Options _adminOptions() {
+    if (!_usesSharedDio) {
+      return Options(extra: const <String, dynamic>{'skipDeviceToken': true});
+    }
     return DioClient().buildOptions(
       skipDeviceToken: true,
       cachePolicy: CachePolicy.noCache,

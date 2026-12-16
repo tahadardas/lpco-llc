@@ -405,6 +405,7 @@ class ProductRepository {
     String? order,
     bool guest = false,
     bool forceRefresh = false,
+    bool bypassHttpCache = false,
   }) async {
     final scope = await _scopeFor(guest: guest);
     final reachability = _reachabilityService.current;
@@ -500,7 +501,9 @@ class ProductRepository {
         queryParameters: query,
         options: _requestOptions(
           skipAuth: guest,
-          cachePolicy: forceRefresh
+          cachePolicy: bypassHttpCache
+              ? CachePolicy.noCache
+              : forceRefresh
               ? CachePolicy.refreshForceCache
               : CachePolicy.request,
         ),
@@ -1041,6 +1044,7 @@ class ProductRepository {
     bool guest = false,
     bool includeGallery = false,
     bool forceRefresh = false,
+    bool bypassHttpCache = false,
   }) async {
     if (ids.isEmpty) {
       return <ProductModel>[];
@@ -1098,7 +1102,9 @@ class ProductRepository {
       queryParameters: query,
       options: _requestOptions(
         skipAuth: guest,
-        cachePolicy: forceRefresh
+        cachePolicy: bypassHttpCache
+            ? CachePolicy.noCache
+            : forceRefresh
             ? CachePolicy.refreshForceCache
             : CachePolicy.request,
       ),
@@ -1154,15 +1160,16 @@ class ProductRepository {
           ...await _userScopeQuery(guest: guest),
           if (guest) 'guest': 1,
           if (forceRefresh) 'force_refresh': 1,
+          if (forceRefresh) '_t': DateTime.now().millisecondsSinceEpoch,
         },
         options: _requestOptions(
           skipAuth: skipAuth,
           cachePolicy: forceRefresh
               ? CachePolicy.refreshForceCache
               : CachePolicy.request,
-        ),
+        )..responseType = ResponseType.plain,
       );
-      final payload = response.data;
+      final payload = _decodeJsonPayload(response.data);
       late final List<dynamic> list;
       try {
         list = ApiContract.expectList(
@@ -1440,16 +1447,19 @@ class ProductRepository {
           'brand_limit': 30,
           'product_limit': 20,
           if (guest) 'guest': 1,
+          if (forceRefresh) 'force_refresh': 1,
+          if (forceRefresh) '_t': DateTime.now().millisecondsSinceEpoch,
         },
         options: _requestOptions(
           skipAuth: guest,
           cachePolicy: forceRefresh
               ? CachePolicy.refreshForceCache
               : CachePolicy.request,
-        ),
+        )..responseType = ResponseType.plain,
       );
-      if (response.data is! Map) return false;
-      final payload = Map<String, dynamic>.from(response.data as Map);
+      final decodedPayload = _decodeJsonPayload(response.data);
+      if (decodedPayload is! Map) return false;
+      final payload = Map<String, dynamic>.from(decodedPayload);
 
       final categories = _mapList(payload['categories']);
       final brands = _mapList(payload['brands']);
@@ -1504,7 +1514,7 @@ class ProductRepository {
           ? Map<String, dynamic>.from(payload['layout_config'] as Map)
           : <String, dynamic>{};
       await _storageService.settingsBox.put(
-        'home_bootstrap_layout_${guest ? 'guest' : 'user'}',
+        _homeLayoutCacheKey(scope),
         jsonEncode(layout),
       );
       return true;
@@ -1529,6 +1539,19 @@ class ProductRepository {
         .whereType<Map>()
         .map((item) => Map<String, dynamic>.from(item))
         .toList(growable: false);
+  }
+
+  dynamic _decodeJsonPayload(dynamic payload) {
+    if (payload is! String) return payload;
+
+    final normalized = payload.replaceFirst('\uFEFF', '').trim();
+    if (normalized.isEmpty) return payload;
+
+    try {
+      return jsonDecode(normalized);
+    } on FormatException {
+      return payload;
+    }
   }
 
   Future<List<HomeBannerSlideData>> getCachedHomeBannersData({
@@ -1643,20 +1666,23 @@ class ProductRepository {
         queryParameters: <String, dynamic>{
           if (guest) 'guest': 1,
           if (forceRefresh) 'force_refresh': 1,
+          if (forceRefresh) '_t': DateTime.now().millisecondsSinceEpoch,
         },
         options: _requestOptions(
           skipAuth: guest,
-          cachePolicy: forceRefresh
-              ? CachePolicy.refreshForceCache
-              : CachePolicy.request,
+          cachePolicy: CachePolicy.noCache,
         ),
       );
       if (response.data is! Map) {
         return const HomeLayoutConfig();
       }
-      return HomeLayoutConfig.fromJson(
-        Map<String, dynamic>.from(response.data as Map),
+      final payload = Map<String, dynamic>.from(response.data as Map);
+      final scope = await _scopeFor(guest: guest);
+      await _storageService.settingsBox.put(
+        _homeLayoutCacheKey(scope),
+        jsonEncode(payload),
       );
+      return HomeLayoutConfig.fromJson(payload);
     } catch (error) {
       if (kDebugMode) {
         debugPrint('[HOME_LAYOUT] Failed to load layout config: $error');
@@ -1668,9 +1694,18 @@ class ProductRepository {
   Future<HomeLayoutConfig> getCachedHomeLayoutConfig({
     bool guest = true,
   }) async {
-    final cached = _storageService.settingsBox.get(
-      'home_bootstrap_layout_${guest ? 'guest' : 'user'}',
-    );
+    final scope = await _scopeFor(guest: guest);
+    var cached = _storageService.settingsBox.get(_homeLayoutCacheKey(scope));
+    if (cached == null) {
+      final legacyKey = 'home_bootstrap_layout_${guest ? 'guest' : 'user'}';
+      cached = _storageService.settingsBox.get(legacyKey);
+      if (cached is String && cached.isNotEmpty) {
+        await _storageService.settingsBox.put(
+          _homeLayoutCacheKey(scope),
+          cached,
+        );
+      }
+    }
     if (cached is String && cached.isNotEmpty) {
       try {
         return HomeLayoutConfig.fromJson(
@@ -1689,8 +1724,16 @@ class ProductRepository {
     }
 
     try {
-      await syncCatalogRevision(guest: guest);
-      await _syncAllProductPages(scope: scope, guest: guest);
+      final hasLocalProducts = _catalogLocalStore
+          .getProducts(scope: scope, page: 1, perPage: 1)
+          .isNotEmpty;
+      final revisionChanged = await syncCatalogRevision(guest: guest);
+      if (shouldRunFullCatalogSync(
+        revisionChanged: revisionChanged,
+        hasLocalProducts: hasLocalProducts,
+      )) {
+        await _syncAllProductPages(scope: scope, guest: guest);
+      }
     } catch (e) {
       if (kDebugMode) {
         debugPrint('[SYNC_ERROR] Catalog snapshot failed: $e');
@@ -1797,6 +1840,32 @@ class ProductRepository {
     );
   }
 
+  Future<List<ProductModel>> getCachedProductsByIds(
+    List<int> ids, {
+    bool guest = false,
+  }) async {
+    if (ids.isEmpty) return <ProductModel>[];
+
+    final scope = await _scopeFor(guest: guest);
+    final byId = <int, ProductModel>{};
+    for (final id in ids) {
+      final raw = _catalogLocalStore.getProductById(
+        scope: scope,
+        productId: id,
+      );
+      if (raw == null || raw.isEmpty) continue;
+      final product = _tryParseProduct(
+        raw,
+        context: 'getCachedProductsByIds:local',
+      );
+      if (product != null) byId[id] = product;
+    }
+    return ids
+        .map((id) => byId[id])
+        .whereType<ProductModel>()
+        .toList(growable: false);
+  }
+
   Future<List<CategoryModel>> getCachedCategories({bool guest = false}) async {
     final scope = await _scopeFor(guest: guest);
     final local = _catalogLocalStore.getCategories(scope: scope);
@@ -1858,6 +1927,16 @@ class ProductRepository {
     final scope = 'user_$username';
     _lastResolvedScope = scope;
     return scope;
+  }
+
+  String _homeLayoutCacheKey(String scope) => 'home_layout::$scope';
+
+  @visibleForTesting
+  static bool shouldRunFullCatalogSync({
+    required bool revisionChanged,
+    required bool hasLocalProducts,
+  }) {
+    return revisionChanged || !hasLocalProducts;
   }
 
   List<ProductModel> _loadProductsFromLocal({

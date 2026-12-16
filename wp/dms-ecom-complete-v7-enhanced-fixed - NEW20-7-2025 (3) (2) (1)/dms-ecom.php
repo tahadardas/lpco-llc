@@ -2,7 +2,7 @@
 /*
 Plugin Name: LPCO LLC Commerce API
 Description: نظام تسجيل وتصنيف زبائن وأسعار حسب التصنيف مع استيراد وتصدير، متوافقة مع ووكومرس.
-Version: 7.1.0
+Version: 7.1.1
 Author: dms
 */
 if (!defined('ABSPATH')) exit;

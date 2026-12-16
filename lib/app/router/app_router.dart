@@ -34,6 +34,9 @@ import 'package:lpco_llc/features/products/presentation/screens/categories_scree
 import 'package:lpco_llc/features/products/presentation/screens/product_details_screen.dart';
 import 'package:lpco_llc/features/products/presentation/screens/saved_products_screen.dart';
 import 'package:lpco_llc/features/products/presentation/screens/scanner_screen.dart';
+import 'package:lpco_llc/features/services/presentation/screens/services_center_screen.dart';
+import 'package:lpco_llc/features/services/presentation/screens/service_page_screen.dart';
+import 'package:lpco_llc/features/services/data/models/service_page_model.dart';
 import 'package:lpco_llc/features/legal/presentation/screens/privacy_policy_screen.dart';
 import 'package:lpco_llc/features/legal/presentation/screens/terms_of_use_screen.dart';
 
@@ -402,6 +405,27 @@ class AppRouter {
               }
               return AdminOrderDetailsScreen(orderId: orderId);
             },
+          ),
+        ],
+      ),
+      GoRoute(
+        path: AppRoutePaths.services,
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => const ServicesCenterScreen(),
+        routes: <RouteBase>[
+          GoRoute(
+            path: ':key',
+            parentNavigatorKey: rootNavigatorKey,
+            redirect: (context, _) {
+              final auth = context.read<AuthCubit>().state;
+              return auth is Authenticated ? null : AppRoutePaths.services;
+            },
+            builder: (context, state) => ServicePageScreen(
+              serviceKey: state.pathParameters['key'] ?? '',
+              summary: state.extra is ServicePageModel
+                  ? state.extra! as ServicePageModel
+                  : null,
+            ),
           ),
         ],
       ),

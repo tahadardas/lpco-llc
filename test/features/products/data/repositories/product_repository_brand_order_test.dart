@@ -138,6 +138,9 @@ class _BrandsAdapter implements HttpClientAdapter {
 }
 
 class _CategoriesAdapter implements HttpClientAdapter {
+  _CategoriesAdapter({this.includeBom = false});
+
+  final bool includeBom;
   final List<String> paths = <String>[];
   final List<Map<String, dynamic>> queries = <Map<String, dynamic>>[];
 
@@ -149,19 +152,20 @@ class _CategoriesAdapter implements HttpClientAdapter {
   ) async {
     paths.add(options.path);
     queries.add(Map<String, dynamic>.from(options.queryParameters));
+    final encoded = jsonEncode(<Map<String, dynamic>>[
+      <String, dynamic>{
+        'id': 7,
+        'name': 'Stationery',
+        'slug': 'stationery',
+        'parent': 0,
+        'count': 3,
+        'image_url': '',
+        'show_in_app': true,
+        'hidden': false,
+      },
+    ]);
     return ResponseBody.fromString(
-      jsonEncode(<Map<String, dynamic>>[
-        <String, dynamic>{
-          'id': 7,
-          'name': 'Stationery',
-          'slug': 'stationery',
-          'parent': 0,
-          'count': 3,
-          'image_url': '',
-          'show_in_app': true,
-          'hidden': false,
-        },
-      ]),
+      includeBom ? '\uFEFF$encoded' : encoded,
       200,
       headers: <String, List<String>>{
         Headers.contentTypeHeader: <String>['application/json; charset=utf-8'],
@@ -660,6 +664,27 @@ void main() {
     expect(adapter.paths.first, '/dms/v1/categories-guest');
     expect(adapter.queries.first['guest'], 1);
   });
+
+  test(
+    'forced category refresh decodes BOM and bypasses stale caches',
+    () async {
+      final adapter = _CategoriesAdapter(includeBom: true);
+      final dio = Dio(BaseOptions(baseUrl: 'https://example.test/wp-json'));
+      dio.httpClientAdapter = adapter;
+      final repository = ProductRepository(dioClient: _FakeDioClient(dio));
+
+      final categories = await repository.getCategories(
+        guest: true,
+        forceRefresh: true,
+      );
+
+      expect(categories.map((category) => category.slug), <String>[
+        'stationery',
+      ]);
+      expect(adapter.queries.single['force_refresh'], 1);
+      expect(adapter.queries.single['_t'], isA<int>());
+    },
+  );
 
   test(
     'authenticated category fetch uses auth categories endpoint first',

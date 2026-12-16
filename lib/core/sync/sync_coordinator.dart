@@ -25,6 +25,7 @@ class SyncCoordinator {
   final Lock _syncLock = Lock();
 
   StreamSubscription<ReachabilitySnapshot>? _reachabilitySubscription;
+  Timer? _startupInboundTimer;
   bool _started = false;
   NetworkCubit? _networkCubit;
   static const int _maxRetryAttempts = 8;
@@ -39,21 +40,29 @@ class SyncCoordinator {
     await _reachabilityService.initialize();
     _reachabilitySubscription = _reachabilityService.stream.listen((snapshot) {
       if (snapshot.isOnline) {
-        triggerSync();
+        unawaited(triggerSync());
       }
     });
 
     if (_reachabilityService.current.isOnline) {
-      await triggerSync();
+      await triggerSync(includeInbound: false);
+      _startupInboundTimer = Timer(const Duration(seconds: 15), () {
+        unawaited(triggerSync(includeOutbound: false));
+      });
     }
   }
 
   Future<void> dispose() async {
+    _startupInboundTimer?.cancel();
+    _startupInboundTimer = null;
     await _reachabilitySubscription?.cancel();
     _started = false;
   }
 
-  Future<void> triggerSync() async {
+  Future<void> triggerSync({
+    bool includeOutbound = true,
+    bool includeInbound = true,
+  }) async {
     await _syncLock.synchronized(() async {
       final reachability = await _reachabilityService.refresh();
       if (!reachability.isOnline) {
@@ -63,12 +72,18 @@ class SyncCoordinator {
       _networkCubit?.setSyncing(true);
 
       try {
-        await _runOutboundSync();
-        await _runInboundSync();
-        await _orderRepository.reconcileOutstandingQueuedOrders();
-        await _syncQueueRepository.compact();
+        if (includeOutbound) {
+          await _runOutboundSync();
+          await _orderRepository.reconcileOutstandingQueuedOrders();
+          await _syncQueueRepository.compact();
+        }
+        if (includeInbound) {
+          await _runInboundSync();
+        }
         await _storage.saveSyncMeta('last_sync', <String, dynamic>{
           'completed_at': DateTime.now().toUtc().toIso8601String(),
+          'included_outbound': includeOutbound,
+          'included_inbound': includeInbound,
         });
       } finally {
         _networkCubit?.setSyncing(false);

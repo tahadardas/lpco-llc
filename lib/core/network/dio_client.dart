@@ -99,11 +99,9 @@ class DioClient {
               : session.requestScope;
           options.cancelToken ??= _sessionCancelToken;
 
-          if (!skipAuth && session.token.isNotEmpty) {
-            options.headers['Authorization'] = 'Bearer ${session.token}';
+          final hasAuthorization = applyAuthorizationPolicy(options, session);
+          if (hasAuthorization) {
             _disablePrivateDiskCache(options);
-          } else {
-            options.headers.remove('Authorization');
           }
 
           final skipDeviceToken = options.extra['skipDeviceToken'] == true;
@@ -180,7 +178,18 @@ class DioClient {
           }
 
           options.extra['inflight_owner'] = true;
-          _inFlightRequests[key] = Completer<Response<dynamic>>();
+          final completer = Completer<Response<dynamic>>();
+          // A request may have no duplicate waiter. Observe the tracking
+          // future so completing it with an error never escapes as an
+          // unhandled asynchronous exception; duplicate callers still await
+          // the same future and receive the original failure normally.
+          unawaited(
+            completer.future.then<void>(
+              (_) {},
+              onError: (Object _, StackTrace _) {},
+            ),
+          );
+          _inFlightRequests[key] = completer;
           handler.next(options);
         },
         onResponse: (response, handler) {
@@ -426,6 +435,25 @@ class DioClient {
     final requestGeneration = options.extra['session_generation'] as int?;
     return requestGeneration == null ||
         requestGeneration == _sessionContext.snapshot.generation;
+  }
+
+  @visibleForTesting
+  static bool applyAuthorizationPolicy(
+    RequestOptions options,
+    NetworkSessionSnapshot session,
+  ) {
+    final skipAuth = options.extra['skipAuth'] == true;
+    final allowExplicitAuthorization =
+        skipAuth && options.extra['allowExplicitAuthorization'] == true;
+
+    if (!skipAuth && session.token.isNotEmpty) {
+      options.headers['Authorization'] = 'Bearer ${session.token}';
+    } else if (!allowExplicitAuthorization) {
+      options.headers.remove('Authorization');
+    }
+
+    return (options.headers['Authorization']?.toString().trim().isNotEmpty ??
+        false);
   }
 
   DioException _staleSessionError(RequestOptions options) {

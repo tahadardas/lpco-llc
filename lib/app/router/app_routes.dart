@@ -13,6 +13,7 @@ class AppRoutePaths {
   static const String notifications = '/notifications';
   static const String jobs = '/jobs';
   static const String contact = '/contact';
+  static const String services = '/services';
   static const String security = '/security';
   static const String editProfile = '/edit-profile';
   static const String accountSettings = '/account-settings';
@@ -99,6 +100,9 @@ class AppRoutePaths {
   }
 
   static String productUrl(int id) => '/product/$id';
+
+  static String serviceDetails(String key) =>
+      '$services/${Uri.encodeComponent(key.trim())}';
 
   @Deprecated('Use productUrl instead')
   static String productById(int id) => productUrl(id);

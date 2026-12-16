@@ -188,6 +188,11 @@ class _HomeScreenState extends State<HomeScreen> {
         extendBodyBehindAppBar: false,
         appBar: BrandAppBar(
           showMenu: true,
+          menuCompanion: IconButton(
+            tooltip: 'مركز الخدمات',
+            icon: const Icon(Icons.miscellaneous_services_rounded),
+            onPressed: () => context.push(AppRoutePaths.services),
+          ),
           actions: [
             IconButton(
               icon: const Icon(Icons.qr_code_scanner_rounded),
@@ -371,7 +376,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                   mainAxisSpacing: 12,
                                 ),
                           )
-                        : (!productState.initialSyncDone
+                        : (productState.latestLoading
                               ? SliverGrid(
                                   delegate: SliverChildListDelegate.fixed(
                                     <Widget>[
@@ -407,6 +412,12 @@ class _HomeScreenState extends State<HomeScreen> {
                                         crossAxisSpacing: 12,
                                         mainAxisSpacing: 12,
                                       ),
+                                )
+                              : productState.latestError.isNotEmpty
+                              ? SliverToBoxAdapter(
+                                  child: _homeSectionError(
+                                    productState.latestError,
+                                  ),
                                 )
                               : const SliverToBoxAdapter(
                                   child: Padding(
@@ -845,7 +856,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final featuredProducts = inStockProducts.take(8).toList(growable: false);
 
     if (featuredProducts.isEmpty) {
-      if (!productState.initialSyncDone) {
+      if (productState.featuredLoading) {
         return SizedBox(
           height: 210,
           child: ListView.separated(
@@ -855,6 +866,9 @@ class _HomeScreenState extends State<HomeScreen> {
             itemBuilder: (_, _) => const SkeletonBlock(width: 214, height: 210),
           ),
         );
+      }
+      if (productState.featuredError.isNotEmpty) {
+        return _homeSectionError(productState.featuredError);
       }
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 10),
@@ -891,6 +905,26 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _homeSectionError(String message) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(message, textAlign: TextAlign.center),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () => context.read<ProductCubit>().refresh(),
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('إعادة المحاولة'),
+            ),
+          ],
+        ),
       ),
     );
   }

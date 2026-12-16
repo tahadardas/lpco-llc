@@ -265,6 +265,17 @@ add_action('rest_api_init', function () {
             'methods' => WP_REST_Server::READABLE,
             'callback' => 'dms_admin_get_ordering_config_v2',
             'permission_callback' => 'dms_admin_permissions',
+            'args' => array(
+                'scope' => array(
+                    'type' => 'string',
+                    'required' => false,
+                    'default' => 'full',
+                    'sanitize_callback' => 'sanitize_key',
+                    'validate_callback' => function ($value) {
+                        return in_array($value, array('full', 'brands'), true);
+                    },
+                ),
+            ),
         ),
         array(
             'methods' => WP_REST_Server::CREATABLE,
@@ -2748,11 +2759,13 @@ if (!function_exists('dms_admin_ordering_products_v2')) {
 if (!function_exists('dms_admin_get_ordering_config_v2')) {
     function dms_admin_get_ordering_config_v2(WP_REST_Request $request) {
         $config = function_exists('lpco_app_layout_config_get') ? lpco_app_layout_config_get() : array();
-        $products = dms_admin_ordering_products_v2();
+        $scope = sanitize_key((string) $request->get_param('scope'));
+        $brand_only = $scope === 'brands';
+        $products = $brand_only ? array() : dms_admin_ordering_products_v2();
         return dms_admin_detail_response(array(
             'config' => $config,
             'available' => array(
-                'categories' => dms_admin_ordering_term_list_v2('product_cat'),
+                'categories' => $brand_only ? array() : dms_admin_ordering_term_list_v2('product_cat'),
                 'brands' => dms_admin_ordering_term_list_v2(dms_admin_product_brand_taxonomy_v2()),
                 'products' => $products,
                 'slider_products' => $products,

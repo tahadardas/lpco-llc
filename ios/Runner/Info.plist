@@ -67,9 +67,11 @@
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>نستخدم Face ID أو البصمة لحماية دخولك إلى التطبيق.</string>
-	<key>NSCameraUsageDescription</key>
-	<string>تُستخدم الكاميرا لمسح باركود المنتجات داخل تطبيق لبكو. لا يتم التقاط الصور أو تخزينها.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>نحتاج إذنك لحفظ صور المنتجات في معرض الصور.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>نحتاج إذنك لاختيار صورة اختيارية وإرفاقها مع الشكوى أو المقترح.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>نستخدم الكاميرا لمسح باركود المنتجات أو لالتقاط صورة اختيارية وإرفاقها مع الشكوى أو المقترح. لا يتم التقاط الصور أو تخزينها دون اختيارك.</string>
 </dict>
 </plist>

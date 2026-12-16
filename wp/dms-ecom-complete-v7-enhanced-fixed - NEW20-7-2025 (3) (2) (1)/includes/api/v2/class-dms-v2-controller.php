@@ -68,7 +68,7 @@ final class DMS_V2_Controller {
 			$request,
 			array(
 				'status'              => 'ok',
-				'plugin_version'      => '7.1.0',
+				'plugin_version'      => '7.1.1',
 				'schema_version'      => class_exists( 'DMS_Database_Migrator' ) ? DMS_Database_Migrator::SCHEMA_VERSION : '',
 				'catalog_index_ready' => class_exists( 'DMS_Catalog_Read_Model' ) && DMS_Catalog_Read_Model::is_ready(),
 				'time_gmt'            => gmdate( 'c' ),
