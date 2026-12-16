@@ -95,17 +95,23 @@ class AdminInvoicePdfService {
       return;
     }
 
-    final file = await saveToDevice(order: order, bytes: bytes);
-    if (file == null) {
-      return;
-    }
-
     await SharePlus.instance.share(
-      ShareParams(
-        files: <XFile>[XFile(file.path)],
-        text: 'فاتورة الطلب #${order.number}',
-        subject: 'فاتورة طلب #${order.number}',
-      ),
+      buildShareParams(order: order, bytes: bytes),
+    );
+  }
+
+  static ShareParams buildShareParams({
+    required AdminOrderDetailsModel order,
+    required Uint8List bytes,
+  }) {
+    final filename = 'invoice-${order.number}.pdf';
+    return ShareParams(
+      files: <XFile>[
+        XFile.fromData(bytes, mimeType: 'application/pdf', name: filename),
+      ],
+      fileNameOverrides: <String>[filename],
+      text: 'فاتورة الطلب #${order.number}',
+      subject: 'فاتورة طلب #${order.number}',
     );
   }
 
