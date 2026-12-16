@@ -9,9 +9,9 @@
 | Medium | 0 |
 | Low | 0 |
 
-**Overall risk:** Low for the reviewed SEC-01 through SEC-04 changes.
+**Overall risk:** Low for the reviewed SEC-01 through SEC-05 changes.
 
-**Recommendation:** Approve the completed SEC-01 through SEC-04 batches. Their focused authorization, compatibility, syntax, static-analysis, and regression gates passed.
+**Recommendation:** Approve the completed SEC-01 through SEC-05 batches. Their focused authorization, compatibility, syntax, static-analysis, and regression gates passed.
 
 ## What changed
 
@@ -67,8 +67,17 @@ The unscoped metadata originated in the initial catalogue implementation and was
 - **Blast radius:** dashboard order statistics and administrative invoice surfaces. Customer ordering, order distribution, product exports, and non-order statistics are unchanged.
 - **Verification:** allowed and foreign warehouse orders, manager invoice access, customer ownership, per-staff cache isolation, scoped query construction, App Orders query scope, and direct download guards are covered by the new regression suite.
 
+## SEC-05 — explicit credentialed CORS policy
+
+- **Attacker model:** a hostile website attempting credentialed cross-origin calls to LPCO REST endpoints from an arbitrary Origin.
+- **Root cause:** the custom REST response filter copied `get_http_origin()` directly into `Access-Control-Allow-Origin` and enabled credentials. The existing administrator allow-list setting was not consulted.
+- **Fix:** origins are reduced to canonical HTTP(S) scheme/host/port values and matched exactly against an explicit list. The list includes the current WordPress site origins, the LPCO production/www domains, the established port-8080 local preview, administrator settings, an optional deployment constant, and two compatibility filters. WordPress's unrestricted REST reflector is removed both at plugin load and after REST initialization; the final response filter also removes credential headers for a rejected Origin.
+- **Compatibility:** Android and iOS requests normally carry no browser Origin and are unaffected. LPCO web, `www`, and the established Flutter Web preview remain allowed. Additional approved development or deployment origins can be configured without code changes.
+- **Security boundary:** wildcard origins, opaque `null`, non-HTTP schemes, credential-bearing URLs, malformed/header-injection values, and arbitrary domains are rejected. Credentials are emitted only with an exact approved origin.
+- **Verification:** runtime tests cover canonicalization, production/www/local/configured origins, arbitrary origins, opaque origins, invalid schemes, header injection, replacement of the WordPress reflector, and absence of direct raw-origin reflection. All 19 plugin CLI suites pass; focused PHPStan has the same four legacy findings as baseline and no new finding.
+
 ## Analysis methodology
 
 - Strategy: surgical review of each completed P0 boundary against the fixed baseline.
 - Techniques: baseline diff, caller and endpoint search, business-compatibility inspection, attacker modeling, focused runtime/source regressions, PHP syntax, and PHPStan baseline comparison.
-- Limitation: this report currently covers SEC-01 through SEC-04; later closure batches will be appended after their own gates pass.
+- Limitation: this report currently covers SEC-01 through SEC-05; later closure batches will be appended after their own gates pass.

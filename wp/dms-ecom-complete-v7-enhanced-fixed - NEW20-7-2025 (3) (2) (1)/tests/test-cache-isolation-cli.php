@@ -17,6 +17,7 @@ class WP_REST_Request {
 class WP_HTTP_Response { public function header($key, $value) {} }
 function add_action($hook, $callback, $priority = 10, $args = 1) {}
 function add_filter($hook, $callback, $priority = 10, $args = 1) {}
+function remove_filter($hook, $callback, $priority = 10) {}
 function sanitize_key($value) { return preg_replace('/[^a-z0-9_\-]/', '', strtolower((string) $value)); }
 function sanitize_text_field($value) { return trim(strip_tags((string) $value)); }
 function absint($value) { return abs(intval($value)); }

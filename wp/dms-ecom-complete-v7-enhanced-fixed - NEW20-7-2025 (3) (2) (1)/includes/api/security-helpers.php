@@ -577,8 +577,7 @@ if (!function_exists('dms_permission_jwt')) {
     }
 }
 /**
- * Handle CORS for Flutter Web development.
- * Allows custom headers and preflight (OPTIONS) requests.
+ * Handle CORS for the LPCO site and approved Flutter Web environments.
  */
 add_filter('rest_allowed_cors_headers', function($headers) {
     if (!in_array('x-device-token', $headers)) {
@@ -590,12 +589,106 @@ add_filter('rest_allowed_cors_headers', function($headers) {
     return $headers;
 });
 
-add_filter('rest_pre_serve_request', function($served, $result, $request, $server) {
-    $origin = get_http_origin();
-    if ($origin) {
-        header('Access-Control-Allow-Origin: ' . $origin);
-        header('Access-Control-Allow-Methods: GET, POST, OPTIONS, PUT, DELETE');
-        header('Access-Control-Allow-Credentials: true');
+if (!function_exists('dms_ecom_cors_origin_from_url')) {
+    function dms_ecom_cors_origin_from_url($url) {
+        $parts = wp_parse_url(trim((string) $url));
+        if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+            return '';
+        }
+
+        $scheme = strtolower((string) $parts['scheme']);
+        if (!in_array($scheme, array('http', 'https'), true) || isset($parts['user']) || isset($parts['pass'])) {
+            return '';
+        }
+
+        $host = strtolower(rtrim((string) $parts['host'], '.'));
+        if ($host === '' || preg_match('/[\r\n]/', $host)) {
+            return '';
+        }
+
+        $port = isset($parts['port']) ? (int) $parts['port'] : 0;
+        if ($port < 0 || $port > 65535) {
+            return '';
+        }
+        $default_port = ($scheme === 'https') ? 443 : 80;
+
+        return $scheme . '://' . $host . (($port > 0 && $port !== $default_port) ? ':' . $port : '');
     }
-    return $served;
-}, 10, 4);
+}
+
+if (!function_exists('dms_ecom_cors_allowed_origins')) {
+    function dms_ecom_cors_allowed_origins() {
+        $origins = array(
+            home_url('/'),
+            site_url('/'),
+            'https://lpco-llc.com',
+            'https://www.lpco-llc.com',
+            // Established local preview ports; additional environments remain configurable below.
+            'http://localhost:8080',
+            'http://127.0.0.1:8080',
+        );
+
+        $settings = get_option('dms_app_settings', array());
+        if (is_array($settings) && !empty($settings['cors_allowed_origins'])) {
+            $origins = array_merge($origins, (array) $settings['cors_allowed_origins']);
+        }
+
+        if (defined('DMS_ECOM_CORS_ALLOWED_ORIGINS')) {
+            $constant_origins = DMS_ECOM_CORS_ALLOWED_ORIGINS;
+            if (is_string($constant_origins)) {
+                $constant_origins = preg_split('/[\r\n,]+/', (string) $constant_origins);
+            } elseif (!is_array($constant_origins)) {
+                $constant_origins = array();
+            }
+            $origins = array_merge($origins, (array) $constant_origins);
+        }
+
+        $origins = apply_filters('dms_ecom_cors_allowed_origins', $origins);
+        $normalized = array();
+        foreach ((array) $origins as $origin) {
+            $origin = dms_ecom_cors_origin_from_url($origin);
+            if ($origin !== '') {
+                $normalized[$origin] = true;
+            }
+        }
+        return array_keys($normalized);
+    }
+}
+
+if (!function_exists('dms_ecom_is_cors_origin_allowed')) {
+    function dms_ecom_is_cors_origin_allowed($origin) {
+        $origin = dms_ecom_cors_origin_from_url($origin);
+        $allowed = $origin !== '' && in_array($origin, dms_ecom_cors_allowed_origins(), true);
+        return (bool) apply_filters('dms_ecom_is_cors_origin_allowed', $allowed, $origin);
+    }
+}
+
+if (!function_exists('dms_ecom_serve_cors_headers')) {
+    function dms_ecom_serve_cors_headers($served, $result, $request, $server) {
+        $origin = dms_ecom_cors_origin_from_url(get_http_origin());
+        if ($origin !== '') {
+            header('Vary: Origin', false);
+        }
+        if ($origin !== '' && dms_ecom_is_cors_origin_allowed($origin)) {
+            header('Access-Control-Allow-Origin: ' . $origin);
+            header('Access-Control-Allow-Methods: GET, POST, OPTIONS, PUT, PATCH, DELETE');
+            header('Access-Control-Allow-Credentials: true');
+        } elseif ($origin !== '') {
+            // Neutralize a reflector registered later by WordPress or another plugin.
+            header_remove('Access-Control-Allow-Origin');
+            header_remove('Access-Control-Allow-Credentials');
+        }
+        return $served;
+    }
+}
+
+// WordPress core reflects arbitrary REST origins. Replace that behavior with
+// the explicit policy above so credentialed requests are never reflected.
+if (!function_exists('dms_ecom_register_cors_policy')) {
+    function dms_ecom_register_cors_policy() {
+        remove_filter('rest_pre_serve_request', 'rest_send_cors_headers');
+    }
+}
+dms_ecom_register_cors_policy();
+add_action('rest_api_init', 'dms_ecom_register_cors_policy', PHP_INT_MAX);
+add_filter('rest_pre_serve_request', 'dms_ecom_serve_cors_headers', PHP_INT_MAX, 4);
