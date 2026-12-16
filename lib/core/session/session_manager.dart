@@ -68,7 +68,8 @@ class SessionSnapshot {
 
   factory SessionSnapshot.fromJson(Map<String, dynamic> json) {
     return SessionSnapshot(
-      token: (json['token'] ?? '').toString(),
+      // JWTs are restored exclusively from platform secure storage.
+      token: '',
       userScope: (json['user_scope'] ?? 'guest').toString(),
       isGuest: json['is_guest'] == true,
       lastAuthenticatedAt: DateTime.tryParse(

@@ -105,6 +105,17 @@ void main() {
       expect(storage.metadata, isNot(contains('token')));
     });
 
+    test('never trusts a JWT supplied by plaintext metadata', () {
+      final snapshot = SessionSnapshot.fromJson(<String, dynamic>{
+        'token': 'plaintext-jwt',
+        'user_scope': 'user_12',
+        'is_guest': false,
+      });
+
+      expect(snapshot.token, isEmpty);
+      expect(snapshot.userScope, 'user_12');
+    });
+
     test('restores authenticated user from local data while offline', () async {
       final storage = FakeSessionStorage();
       final manager = SessionManager(storage: storage);

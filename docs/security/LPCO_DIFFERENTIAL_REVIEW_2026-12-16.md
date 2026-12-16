@@ -9,9 +9,9 @@
 | Medium | 0 |
 | Low | 0 |
 
-**Overall risk:** Low for the reviewed SEC-01 through SEC-07 changes.
+**Overall risk:** Low for the reviewed SEC-01 through SEC-08A changes.
 
-**Recommendation:** Approve the completed SEC-01 through SEC-07 batches. Their focused authorization, compatibility, syntax, static-analysis, and regression gates passed.
+**Recommendation:** Approve the completed SEC-01 through SEC-08A batches. Their focused authorization, compatibility, syntax, static-analysis, and regression gates passed.
 
 ## What changed
 
@@ -95,8 +95,17 @@ The unscoped metadata originated in the initial catalogue implementation and was
 - **Blast radius:** the account-scoped deletion helper and its sync-queue ownership check. Normal reads, writes, synchronisation, guest data, and session authentication are unchanged.
 - **Verification:** tests cover every current scoped-key prefix, the exact `user_12`/`user_123`/`user_1234` boundary, misleading suffix values, malformed keys, guest scope, exact queue ownership, and corrupted payload retention. Focused Flutter analysis reports no issue.
 
+## SEC-08A — local session-secret residue
+
+- **Attacker/failure model:** local device inspection after upgrading from a release that duplicated JWTs in Hive, a stale authenticated response retained by the historical disk cache, or sensitive member/order fields copied from a debug log.
+- **Root cause:** plaintext metadata was cleaned only when session restore reached its rewrite step; the private no-cache policy did not invalidate historical cache records; administration diagnostics printed a 600-character response preview.
+- **Fix:** storage schema migration 3 removes recognized authentication fields from metadata while leaving the authoritative secure-storage token untouched. Session deserialization always initializes the token empty and then uses secure storage. The existing HTTP cache is marked for a one-time purge, and administration diagnostics now expose only status, authentication-header presence, payload kind and Dio error type.
+- **Compatibility:** user identity, secure JWT, timestamps, account scope, cart, favourites, cached orders and pending operations are preserved. No API route, timeout, retry, business policy, or release dependency changes.
+- **Blast radius:** session metadata migration/deserialization, one historical cache cleanup gate, and debug-only administration diagnostics.
+- **Verification:** focused tests cover case-insensitive secret removal, source-map immutability, rejection of plaintext metadata JWTs, secure-session preservation, authorization policy, and administration payload redaction. Focused Flutter analysis reports no issue and all 202 Flutter tests pass.
+
 ## Analysis methodology
 
 - Strategy: surgical review of each completed P0 boundary against the fixed baseline.
 - Techniques: baseline diff, caller and endpoint search, business-compatibility inspection, attacker modeling, focused runtime/source regressions, PHP syntax, and PHPStan baseline comparison.
-- Limitation: this report currently covers SEC-01 through SEC-07; later closure batches will be appended after their own gates pass. Public files intentionally retained in the historical WordPress media library remain governed by the web server; customer-private uploads must use the existing outside-web-root managed-content workflow.
+- Limitation: this report currently covers SEC-01 through SEC-08A; later closure batches will be appended after their own gates pass. Public files intentionally retained in the historical WordPress media library remain governed by the web server; customer-private uploads must use the existing outside-web-root managed-content workflow.

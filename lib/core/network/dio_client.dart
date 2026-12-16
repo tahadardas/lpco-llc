@@ -58,6 +58,19 @@ class DioClient {
     }
     final cacheStore = HiveCacheStore(path, hiveBoxName: 'lpco_api_cache_v2');
 
+    if (_storageService.isHttpCacheSanitizationPending) {
+      try {
+        await cacheStore.clean(
+          priorityOrBelow: CachePriority.high,
+          staleOnly: false,
+        );
+        await _storageService.markHttpCacheSanitized();
+      } catch (_) {
+        // Keep the migration pending and retry on the next launch. Private
+        // requests are still protected by the no-cache policy below.
+      }
+    }
+
     cacheOptions = CacheOptions(
       store: cacheStore,
       policy: CachePolicy.refreshForceCache,

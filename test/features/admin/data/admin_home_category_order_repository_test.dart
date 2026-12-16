@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lpco_llc/features/admin/data/repositories/admin_repository.dart';
 
@@ -24,6 +24,7 @@ class _OrderingAdapter implements HttpClientAdapter {
       lastGetQuery = Map<String, dynamic>.from(options.queryParameters);
       return _jsonResponse(<String, dynamic>{
         'data': <String, dynamic>{
+          'private_marker': 'TUKA-PRIVATE-CUSTOMER-DATA',
           'config': <String, dynamic>{
             'categories': <int>[1, 2, 3],
             'brands': <int>[91, 92],
@@ -99,5 +100,25 @@ void main() {
     expect(adapter.postedBody?['slider_products'], <int>[301]);
     expect(adapter.postedBody?['latest_products'], <int>[401, 402]);
     expect(adapter.postedBody?['latest_mode'], 'manual');
+  });
+
+  test('admin diagnostics never print response payload content', () async {
+    final adapter = _OrderingAdapter();
+    final dio = Dio(BaseOptions(baseUrl: 'https://example.test/wp-json'));
+    dio.httpClientAdapter = adapter;
+    final repository = AdminRepository(dio: dio);
+    final messages = <String>[];
+    final originalDebugPrint = debugPrint;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message != null) messages.add(message);
+    };
+    addTearDown(() => debugPrint = originalDebugPrint);
+
+    await repository.updateHomeCategoryOrder(<int>[46, 497, 659]);
+
+    final log = messages.join('\n');
+    expect(log, contains('payload=map'));
+    expect(log, isNot(contains('TUKA-PRIVATE-CUSTOMER-DATA')));
+    expect(log, isNot(contains('featured_products')));
   });
 }

@@ -13,7 +13,7 @@ class StorageService {
 
   StorageService._internal();
 
-  static const int currentSchemaVersion = 2;
+  static const int currentSchemaVersion = 3;
 
   late final FlutterSecureStorage secureStorage;
   late final SharedPreferences sharedPreferences;
@@ -41,6 +41,15 @@ class StorageService {
   static const String _recentSearchesKey = 'terms';
   static const String _sessionMetaKey = 'session_metadata';
   static const String _schemaVersionKey = 'schema_version';
+  static const String _httpCacheSanitizationPendingKey =
+      'http_cache_sanitization_pending';
+  static const Set<String> _legacySessionSecretKeys = <String>{
+    'access_token',
+    'authorization',
+    'jwt',
+    'refresh_token',
+    'token',
+  };
   static const Set<String> _userScopedKeyPrefixes = <String>{
     'app_lock',
     'b',
@@ -115,7 +124,42 @@ class StorageService {
       }
     }
 
+    if (previousVersion < 3) {
+      final rawMetadata = sessionBox.get(_sessionMetaKey);
+      if (rawMetadata is String && rawMetadata.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawMetadata);
+          if (decoded is Map) {
+            final sanitized = sanitizeSessionMetadata(
+              Map<String, dynamic>.from(decoded),
+            );
+            if (sanitized.length != decoded.length) {
+              await sessionBox.put(_sessionMetaKey, jsonEncode(sanitized));
+            }
+          }
+        } catch (_) {
+          // Keep malformed metadata for a later explicit recovery path.
+        }
+      }
+      await meta.put(_httpCacheSanitizationPendingKey, true);
+    }
+
     await meta.put(_schemaVersionKey, currentSchemaVersion);
+  }
+
+  static Map<String, dynamic> sanitizeSessionMetadata(
+    Map<String, dynamic> metadata,
+  ) {
+    return Map<String, dynamic>.from(metadata)..removeWhere(
+      (key, _) => _legacySessionSecretKeys.contains(key.toLowerCase()),
+    );
+  }
+
+  bool get isHttpCacheSanitizationPending =>
+      dbMetaBox.get(_httpCacheSanitizationPendingKey) == true;
+
+  Future<void> markHttpCacheSanitized() async {
+    await dbMetaBox.put(_httpCacheSanitizationPendingKey, false);
   }
 
   String cartScopeKey(String userScope) {

@@ -880,7 +880,7 @@ class AdminRepository {
     debugPrint(
       '[ADMIN_API] $endpoint status=${response.statusCode} '
       'auth header exists=${hasAuth ? 'yes' : 'no'} '
-      'body=${_bodyPreview(response.data)}',
+      'payload=${_payloadKind(response.data)}',
     );
   }
 
@@ -895,12 +895,12 @@ class AdminRepository {
       debugPrint(
         '[ADMIN_API] $endpoint status=${error.response?.statusCode} '
         'auth header exists=${hasAuth ? 'yes' : 'no'} '
-        'body=${_bodyPreview(error.response?.data)} '
-        'error=${error.message}',
+        'payload=${_payloadKind(error.response?.data)} '
+        'errorType=${error.type.name}',
       );
       return;
     }
-    debugPrint('[ADMIN_API] $endpoint error=$error');
+    debugPrint('[ADMIN_API] $endpoint errorType=${error.runtimeType}');
   }
 
   bool _isAuthorizationError(Object error) {
@@ -911,12 +911,12 @@ class AdminRepository {
     return statusCode == 401 || statusCode == 403;
   }
 
-  String _bodyPreview(dynamic data) {
-    final text = data is String ? data.trim() : '$data'.trim();
-    if (text.length <= 600) {
-      return text;
-    }
-    return '${text.substring(0, 600)}...';
+  String _payloadKind(dynamic data) {
+    if (data == null) return 'none';
+    if (data is Map) return 'map';
+    if (data is List) return 'list';
+    if (data is String) return 'text';
+    return data.runtimeType.toString();
   }
 
   bool _bool(dynamic value) {
