@@ -65,16 +65,6 @@ if ( ! class_exists( 'DMS_Order_Service' ) ) {
 
 				$requested_currency = strtolower( self::clean_text( $params['currency'] ?? ( $order_meta['dms_currency'] ?? '' ) ) );
 				$requested_group    = self::clean_text( $order_meta['dms_price_group'] ?? '' );
-				if ( $requested_currency !== '' && $requested_currency !== $pricing_context['currency'] ) {
-					return new WP_Error(
-						'pricing_context_changed',
-						'تغيّرت عملة الحساب. يرجى تحديث السلة قبل تأكيد الطلب.',
-						array(
-							'status'          => 409,
-							'pricing_context' => $pricing_context,
-						)
-					);
-				}
 				if ( $requested_group !== '' && strtolower( $requested_group ) !== strtolower( $pricing_context['group'] ) ) {
 					return new WP_Error(
 						'pricing_context_changed',
@@ -86,10 +76,12 @@ if ( ! class_exists( 'DMS_Order_Service' ) ) {
 					);
 				}
 
-				$resolved_items = DMS_Pricing_Service::preflight_order_items( $params['line_items'], $pricing_context );
-				if ( is_wp_error( $resolved_items ) ) {
-					return $resolved_items;
+				$priced = DMS_Pricing_Service::preflight_for_currencies( $params['line_items'], $pricing_context, $requested_currency );
+				if ( is_wp_error( $priced ) ) {
+					return $priced;
 				}
+				$resolved_items              = $priced['items'];
+				$pricing_context['currency'] = $priced['currency'];
 
 				$fingerprint = DMS_Order_Idempotency_Store::fingerprint( $customer_id, $params );
 				$claim       = DMS_Order_Idempotency_Store::claim( $customer_id, $order_uuid, $fingerprint );
