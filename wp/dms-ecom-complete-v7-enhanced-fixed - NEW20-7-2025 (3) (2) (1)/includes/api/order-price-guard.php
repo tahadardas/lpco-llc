@@ -25,6 +25,26 @@ function lpco_dms_catalog_unit($product, $matrix, $group, $currency, $unit_type)
 }
 
 /**
+ * The same unit as the app derives it from the group's own price row (its
+ * resolver prefers that row over the catalogue options). It differs from the
+ * catalogue only when a package's piece count differs between price rows.
+ *
+ * @return array{price:float,pieces:int}|null
+ */
+function lpco_dms_app_unit($matrix, $group, $currency, $unit_type) {
+    $own = dms_ecom_unit_price_bucket($matrix, $group);
+    $piece = (float) ($own[$currency . '_piece'] ?? 0);
+    if ($piece <= 0 || 'package' !== $unit_type) return null;
+
+    $pieces = absint($matrix['default']['package_pieces_count'] ?? 0);
+    if ($pieces <= 0) $pieces = absint($own['package_pieces_count'] ?? 0);
+    $price = (float) ($own[$currency . '_pack'] ?? 0);
+    if ($price <= 0) $price = (float) ($own[$currency . '_package'] ?? 0);
+    if ($price <= 0 && $pieces > 1) $price = $piece * $pieces;
+    return $price > 0 && $pieces > 0 ? array('price' => $price, 'pieces' => $pieces) : null;
+}
+
+/**
  * @return array{items:array,group:string,currency:string}|WP_Error
  *         items are the request lines with unit_price and unit_pieces replaced.
  */
@@ -76,6 +96,13 @@ function lpco_dms_apply_server_prices($line_items, $customer_id, $requested_curr
             $sent = null;
             foreach (array($item['unit_price'] ?? null, $item['dms_calculated_unit_price'] ?? null, $meta['unit_price'] ?? null, $meta['dms_calculated_unit_price'] ?? null) as $candidate) {
                 if (is_numeric($candidate)) { $sent = (float) $candidate; break; }
+            }
+            if (null !== $sent && abs($sent - $price) >= $tolerance) {
+                $app = lpco_dms_app_unit(is_array($matrix) ? $matrix : array(), $group, $currency, $unit_type);
+                if ($app && abs($sent - round($app['price'], $decimals)) < $tolerance) {
+                    $price = round($app['price'], $decimals);
+                    $unit = $app;
+                }
             }
             if (null !== $sent && abs($sent - $price) >= $tolerance) {
                 $stale = true;

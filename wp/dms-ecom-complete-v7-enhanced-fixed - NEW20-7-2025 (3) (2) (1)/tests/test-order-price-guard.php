@@ -8,6 +8,7 @@ function add_action() {}
 function add_filter() {}
 function get_user_meta($id, $key) { global $users; return $users[$id]['dms_user_group' === $key ? 0 : 1]; }
 function get_post_meta($id) {
+    if (!empty($GLOBALS['matrix_override'])) return $GLOBALS['matrix_override'];
     return array(
         'B'    => array('syp_piece' => 100, 'usd_piece' => 0, 'package_pieces_count' => 20),
         'A+_$' => array('syp_piece' => 0, 'usd_piece' => 2.5, 'package_pieces_count' => 20),
@@ -44,4 +45,15 @@ $none = lpco_dms_apply_server_prices(line(5), 2, 'SYP');
 check($none instanceof WP_Error, 'no price in either currency matches');
 $r = lpco_dms_apply_server_prices(array(array('product_id' => 99, 'unit_price' => 1)), 1);
 check(is_array($r), 'unknown product is left to the order builder');
+// The app multiplies the group's own piece price by the group's own count, the
+// catalogue takes the count from another row when there is no "default" one.
+$matrix_override = array(
+    'A+_$' => array('syp_piece' => 0, 'usd_piece' => 2.7, 'package_pieces_count' => 72),
+    'B'    => array('syp_piece' => 432, 'usd_piece' => 0, 'package_pieces_count' => 71),
+);
+$r = lpco_dms_apply_server_prices(line(30672, 'package'), 1, 'SYP');
+check(is_array($r) && 30672.0 === $r['items'][0]['unit_price'] && 71 === $r['items'][0]['unit_pieces'], "the app's package price of the own group is accepted");
+$r = lpco_dms_apply_server_prices(line(31104, 'package'), 1, 'SYP');
+check(is_array($r) && 72 === $r['items'][0]['unit_pieces'], "the catalogue's package price is accepted too");
+check(lpco_dms_apply_server_prices(line(432, 'package'), 1, 'SYP') instanceof WP_Error, 'still no package for a piece price');
 echo "order price guard: OK ($n checks)\n";
