@@ -123,6 +123,29 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 			return $resolved;
 		}
 
+		/**
+		 * Preflight in the account currency. Installed apps may label a dollar cart
+		 * SYP, so the requested currency is used when only its prices match.
+		 *
+		 * @return array{items:array,currency:string}|WP_Error
+		 */
+		public static function preflight_for_currencies( $line_items, $context, $requested_currency = '' ) {
+			$items = self::preflight_order_items( $line_items, $context );
+			if ( ! is_wp_error( $items ) ) {
+				return array( 'items' => $items, 'currency' => $context['currency'] );
+			}
+
+			$requested = strtolower( trim( (string) $requested_currency ) );
+			if ( $requested !== '' && $requested !== $context['currency'] && self::is_currency_allowed( $requested ) ) {
+				$other = self::preflight_order_items( $line_items, array_merge( $context, array( 'currency' => $requested ) ) );
+				if ( ! is_wp_error( $other ) ) {
+					return array( 'items' => $other, 'currency' => $requested );
+				}
+			}
+
+			return $items;
+		}
+
 		public static function normalize_group( $group ) {
 			$group = function_exists( 'sanitize_text_field' )
 			? sanitize_text_field( (string) $group )
@@ -259,6 +282,13 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 			$decimals     = function_exists( 'wc_get_price_decimals' ) ? max( 0, intval( wc_get_price_decimals() ) ) : 2;
 			$server_price = round( $unit_price, $decimals );
 			if ( $client_price !== null && ! self::prices_equal( $client_price, $server_price, $decimals ) ) {
+				$app = self::app_unit( $matrix, $context['group'], $context['currency'], $unit_type );
+				if ( $app && self::prices_equal( $client_price, round( $app['price'], $decimals ), $decimals ) ) {
+					$server_price                   = round( $app['price'], $decimals );
+					$presentation['package_pieces'] = $app['pieces'];
+				}
+			}
+			if ( $client_price !== null && ! self::prices_equal( $client_price, $server_price, $decimals ) ) {
 				return new WP_Error(
 					'price_changed',
 					'تغيّر سعر المنتج منذ إضافته إلى السلة.',
@@ -316,7 +346,33 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 					return $candidate;
 				}
 			}
+			// The catalogue shows the first row to a group that has none.
+			foreach ( $matrix as $candidate ) {
+				if ( is_array( $candidate ) ) {
+					return $candidate;
+				}
+			}
 			return array();
+		}
+
+		/**
+		 * A package as the app derives it from the group's own price row. It differs
+		 * from the catalogue only when the piece count differs between price rows.
+		 */
+		private static function app_unit( $matrix, $group, $currency, $unit_type ) {
+			$own   = self::price_bucket( $matrix, $group );
+			$piece = floatval( $own[ $currency . '_piece' ] ?? 0 );
+			if ( $piece <= 0 || $unit_type !== 'package' ) {
+				return null;
+			}
+
+			$pieces = absint( $matrix['default']['package_pieces_count'] ?? 0 );
+			$pieces = $pieces > 0 ? $pieces : absint( $own['package_pieces_count'] ?? 0 );
+			$price  = floatval( $own[ $currency . '_pack' ] ?? 0 );
+			$price  = $price > 0 ? $price : floatval( $own[ $currency . '_package' ] ?? 0 );
+			$price  = $price > 0 || $pieces <= 1 ? $price : $piece * $pieces;
+
+			return $price > 0 && $pieces > 0 ? array( 'price' => $price, 'pieces' => $pieces ) : null;
 		}
 
 		private static function unit_presentation( $matrix, $group ) {
