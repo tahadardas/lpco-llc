@@ -357,6 +357,8 @@ function dms_ecom_get_bulk_post_meta($post_ids, $meta_keys) {
 }
 }
 
+require_once __DIR__ . '/price-privacy.php';
+
 if (!function_exists('dms_ecom_get_request_user_context')) {
 function dms_ecom_get_request_user_context($request, $is_guest) {
     $current_user_id = $is_guest ? 0 : (function_exists('get_current_user_id') ? get_current_user_id() : 0);
