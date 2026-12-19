@@ -404,6 +404,8 @@ function dms_ecom_get_order_warehouse_payload($order) {
 /**
  * Core order creation logic
  */
+require_once __DIR__ . '/order-price-guard.php';
+
 if (!function_exists('dms_create_order')) {
 function dms_create_order($request) {
     try {
@@ -481,6 +483,14 @@ function dms_create_order($request) {
             return new WP_Error('customer_not_found', 'تعذر العثور على بيانات العميل.', array('status' => 404));
         }
         
+        // Never charge the device's price.
+        $pricing = lpco_dms_apply_server_prices($line_items, $customer_id, $params['currency'] ?? '');
+        if (is_wp_error($pricing)) return $pricing;
+        $line_items = $pricing['items'];
+        $order_meta['dms_price_group'] = $pricing['group'];
+        $order_meta['dms_currency'] = $pricing['currency'];
+        $params['currency'] = $pricing['currency'];
+
         $order = function_exists('wc_create_order') ? wc_create_order() : null;
         if (!$order) {
             return new WP_Error('order_creation_failed', 'تعذر إنشاء الطلب حالياً. يرجى المحاولة لاحقاً.', array('status' => 500));
@@ -524,12 +534,6 @@ function dms_create_order($request) {
             if ($unit_pieces <= 0) $unit_pieces = 1;
             
             $unit_price = isset($item['unit_price']) ? floatval($item['unit_price']) : (isset($item['dms_calculated_unit_price']) ? floatval($item['dms_calculated_unit_price']) : (isset($meta_lookup['unit_price']) ? floatval($meta_lookup['unit_price']) : floatval($product->get_price())));
-            
-            // Scaled price for multi-piece units
-            if ($unit_type !== 'piece' && $unit_pieces > 1) {
-                $p_price = floatval($product->get_price());
-                if ($unit_price <= ($p_price * 1.01)) { $unit_price = $unit_price * $unit_pieces; }
-            }
             
             $line_total = round($unit_price * $quantity, function_exists('wc_get_price_decimals') ? wc_get_price_decimals() : 2);
             if (!class_exists('WC_Order_Item_Product')) { continue; }

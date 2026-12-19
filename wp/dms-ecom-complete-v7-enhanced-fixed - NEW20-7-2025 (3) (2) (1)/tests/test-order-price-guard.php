@@ -1,0 +1,47 @@
+<?php
+// Run: php tests/test-order-price-guard.php
+define('ABSPATH', __DIR__);
+function absint($v) { return abs((int) $v); }
+class WP_Error { public function __construct(public $code = '', public $message = '', public $data = array()) {} }
+$users = array(1 => array('B', ''), 2 => array('A+_$', 'usd'), 3 => array('', ''));
+function add_action() {}
+function add_filter() {}
+function get_user_meta($id, $key) { global $users; return $users[$id]['dms_user_group' === $key ? 0 : 1]; }
+function get_post_meta($id) {
+    return array(
+        'B'    => array('syp_piece' => 100, 'usd_piece' => 0, 'package_pieces_count' => 20),
+        'A+_$' => array('syp_piece' => 0, 'usd_piece' => 2.5, 'package_pieces_count' => 20),
+    );
+}
+class P { public function get_price() { return 0; } public function get_regular_price() { return 0; } public function get_parent_id() { return 0; } }
+function wc_get_product($id) { return 7 === (int) $id ? new P() : null; }
+// The real catalogue resolvers.
+require __DIR__ . '/../includes/api/catalog-logic.php';
+require __DIR__ . '/../includes/api/order-price-guard.php';
+
+$n = 0;
+function check($ok, $label) { global $n; $n++; if (!$ok) { echo "FAIL: $label\n"; exit(1); } }
+function line($price, $type = 'piece') { return array(array('product_id' => 7, 'quantity' => 3, 'unit_type' => $type, 'unit_price' => $price, 'unit_pieces' => 999)); }
+
+$r = lpco_dms_apply_server_prices(line(100), 1, 'SYP');
+check(is_array($r) && 'syp' === $r['currency'] && 100.0 === $r['items'][0]['unit_price'], 'right price accepted');
+check(1 === $r['items'][0]['unit_pieces'], 'device piece count ignored');
+$r = lpco_dms_apply_server_prices(line(0.01), 1, 'SYP');
+check($r instanceof WP_Error && 'stale_price' === $r->code && 409 === $r->data['status'], 'fake price refused');
+$r = lpco_dms_apply_server_prices(line(2000, 'package'), 1, 'SYP');
+check(is_array($r) && 20 === $r['items'][0]['unit_pieces'], 'package price is piece price times pieces');
+check(lpco_dms_apply_server_prices(line(100, 'package'), 1, 'SYP') instanceof WP_Error, 'piece price cannot buy a package');
+$r = lpco_dms_apply_server_prices(array(array('product_id' => 7, 'quantity' => 1, 'unit_type' => 'piece')), 1);
+check(is_array($r) && 100.0 === $r['items'][0]['unit_price'], 'missing price filled from server');
+$r = lpco_dms_apply_server_prices(line(2.5), 2, 'SYP');
+check(is_array($r) && 'usd' === $r['currency'], 'dollar amounts are never labelled as pounds');
+check(lpco_dms_apply_server_prices(line(100), 2, 'USD') instanceof WP_Error, "another group's price refused");
+$r = lpco_dms_apply_server_prices(line(1), 3, 'SYP');
+check($r instanceof WP_Error && 'stale_price' === $r->code, 'an account without a group cannot choose its price');
+$r = lpco_dms_apply_server_prices(line(100), 3, 'SYP');
+check(is_array($r), 'and pays what the catalogue shows it (first price row)');
+$none = lpco_dms_apply_server_prices(line(5), 2, 'SYP');
+check($none instanceof WP_Error, 'no price in either currency matches');
+$r = lpco_dms_apply_server_prices(array(array('product_id' => 99, 'unit_price' => 1)), 1);
+check(is_array($r), 'unknown product is left to the order builder');
+echo "order price guard: OK ($n checks)\n";
