@@ -441,11 +441,21 @@ final class DMS_Catalog_Read_Model {
 
 	public static function schedule_rebuild( $cursor = 0 ) {
 		$cursor = absint( $cursor );
-		if ( function_exists( 'as_has_scheduled_action' ) && as_has_scheduled_action( self::REBUILD_HOOK, null, 'dms-ecom' ) ) {
-			return;
-		}
-		if ( function_exists( 'as_enqueue_async_action' ) ) {
-			as_enqueue_async_action( self::REBUILD_HOOK, array( $cursor ), 'dms-ecom', true );
+		if ( function_exists( 'as_enqueue_async_action' ) && function_exists( 'as_get_scheduled_actions' ) ) {
+			// Only a pending batch counts. The running batch schedules its successor,
+			// so "has scheduled" or a unique enqueue would end the chain after it.
+			$pending = as_get_scheduled_actions(
+				array(
+					'hook'     => self::REBUILD_HOOK,
+					'group'    => 'dms-ecom',
+					'status'   => 'pending',
+					'per_page' => 1,
+				),
+				'ids'
+			);
+			if ( empty( $pending ) ) {
+				as_enqueue_async_action( self::REBUILD_HOOK, array( $cursor ), 'dms-ecom' );
+			}
 			return;
 		}
 		if ( ! wp_next_scheduled( self::REBUILD_HOOK ) ) {
