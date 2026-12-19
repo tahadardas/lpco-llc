@@ -855,21 +855,9 @@ function dms_ecom_products_plus_response($products, $request, $meta = array()) {
     return $payload;
 }
 
-function dms_ecom_product_is_hidden_for_app($product_id, $product = null) {
-    $product_id = absint($product_id);
-    if ($product_id <= 0) return true;
-
-    $product = $product instanceof WC_Product ? $product : (function_exists('wc_get_product') ? wc_get_product($product_id) : null);
-    if ($product && method_exists($product, 'get_catalog_visibility') && $product->get_catalog_visibility() === 'hidden') {
-        return true;
-    }
-
-    if (function_exists('has_term')
-        && has_term('exclude-from-catalog', 'product_visibility', $product_id)
-        && has_term('exclude-from-search', 'product_visibility', $product_id)) {
-        return true;
-    }
-
+if (!function_exists('dms_ecom_product_is_hidden_by_meta')) {
+// The app visibility flags, readable without loading a WC_Product.
+function dms_ecom_product_is_hidden_by_meta($product_id) {
     $hide_keys = array(
         'dms_hide_in_app',
         'lpco_hide_in_app',
@@ -905,6 +893,73 @@ function dms_ecom_product_is_hidden_for_app($product_id, $product = null) {
 
     return false;
 }
+}
+
+function dms_ecom_product_is_hidden_for_app($product_id, $product = null) {
+    $product_id = absint($product_id);
+    if ($product_id <= 0) return true;
+
+    $product = $product instanceof WC_Product ? $product : (function_exists('wc_get_product') ? wc_get_product($product_id) : null);
+    if ($product && method_exists($product, 'get_catalog_visibility') && $product->get_catalog_visibility() === 'hidden') {
+        return true;
+    }
+
+    if (function_exists('has_term')
+        && has_term('exclude-from-catalog', 'product_visibility', $product_id)
+        && has_term('exclude-from-search', 'product_visibility', $product_id)) {
+        return true;
+    }
+
+    return dms_ecom_product_is_hidden_by_meta($product_id);
+}
+
+if (!function_exists('dms_ecom_visible_product_ids_by_term')) {
+/**
+ * Published, app-visible product ids of a taxonomy: term_id => [id => true].
+ * Built once per request.
+ */
+function dms_ecom_visible_product_ids_by_term($taxonomy) {
+    static $maps = array();
+    if (isset($maps[$taxonomy])) return $maps[$taxonomy];
+
+    global $wpdb;
+    $rows = $wpdb->get_results($wpdb->prepare(
+        "SELECT tt.term_id, p.ID FROM {$wpdb->term_taxonomy} tt
+         INNER JOIN {$wpdb->term_relationships} tr ON tr.term_taxonomy_id = tt.term_taxonomy_id
+         INNER JOIN {$wpdb->posts} p ON p.ID = tr.object_id
+         WHERE tt.taxonomy = %s AND p.post_type = 'product' AND p.post_status = 'publish'",
+        $taxonomy
+    ));
+
+    $ids = array();
+    foreach ((array) $rows as $row) $ids[(int) $row->ID] = true;
+    $ids = array_keys($ids);
+
+    // "Hidden" catalog visibility is the pair of exclude-from-* terms. One query
+    // for all of them: update_object_term_cache() over the whole catalog stalls
+    // on this site.
+    $excluded = array_flip(array_map('intval', (array) $wpdb->get_col(
+        "SELECT tr.object_id FROM {$wpdb->term_relationships} tr
+         INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_taxonomy_id = tr.term_taxonomy_id
+         INNER JOIN {$wpdb->terms} t ON t.term_id = tt.term_id
+         WHERE tt.taxonomy = 'product_visibility' AND t.slug IN ('exclude-from-catalog', 'exclude-from-search')
+         GROUP BY tr.object_id HAVING COUNT(DISTINCT t.slug) = 2"
+    )));
+    if ($ids && function_exists('update_meta_cache')) update_meta_cache('post', $ids);
+
+    $hidden = array();
+    foreach ($ids as $id) {
+        if (isset($excluded[$id]) || dms_ecom_product_is_hidden_by_meta($id)) $hidden[$id] = true;
+    }
+
+    $map = array();
+    foreach ((array) $rows as $row) {
+        if (!isset($hidden[(int) $row->ID])) $map[(int) $row->term_id][(int) $row->ID] = true;
+    }
+
+    return $maps[$taxonomy] = $map;
+}
+}
 
 function dms_ecom_get_visible_term_product_count($taxonomy, $term_id, $include_children = false) {
     static $count_cache = array();
@@ -930,42 +985,19 @@ function dms_ecom_get_visible_term_product_count($taxonomy, $term_id, $include_c
         }
     }
 
-    $query = class_exists('WP_Query') ? new WP_Query(array(
-        'post_type' => 'product',
-        'post_status' => 'publish',
-        'fields' => 'ids',
-        'posts_per_page' => -1,
-        'no_found_rows' => true,
-        'update_post_meta_cache' => true,
-        'update_post_term_cache' => true,
-        'tax_query' => array(
-            array(
-                'taxonomy' => $taxonomy,
-                'field' => 'term_id',
-                'terms' => array($term_id),
-                'include_children' => (bool) $include_children,
-            ),
-        ),
-    )) : null;
-
-    if (!$query) {
-        $count_cache[$cache_key] = 0;
-        return 0;
+    $term_ids = array($term_id);
+    if ($include_children && function_exists('get_term_children')) {
+        $children = get_term_children($term_id, $taxonomy);
+        if (is_array($children)) $term_ids = array_merge($term_ids, $children);
     }
 
-    $count = 0;
-    foreach ((array) $query->posts as $product_id) {
-        $product_id = function_exists('absint') ? absint($product_id) : (int) $product_id;
-        if ($product_id <= 0) continue;
-
-        $product = function_exists('wc_get_product') ? wc_get_product($product_id) : null;
-        if (function_exists('wc_get_product') && !$product) continue;
-        if (function_exists('dms_ecom_product_is_hidden_for_app') && dms_ecom_product_is_hidden_for_app($product_id, $product)) continue;
-
-        $count++;
+    $by_term = dms_ecom_visible_product_ids_by_term($taxonomy);
+    $products = array();
+    foreach ($term_ids as $id) {
+        if (isset($by_term[(int) $id])) $products += $by_term[(int) $id];
     }
 
-    if (function_exists('wp_reset_postdata')) wp_reset_postdata();
+    $count = count($products);
     $count_cache[$cache_key] = $count;
     return $count;
 }
@@ -1576,6 +1608,12 @@ function dms_get_categories_base($request) {
     $terms = function_exists('get_terms') ? get_terms(array('taxonomy' => 'product_cat', 'hide_empty' => false, 'pad_counts' => true, 'update_term_meta_cache' => true, 'orderby' => 'menu_order', 'order' => 'ASC')) : array();
     if (is_wp_error($terms)) return $terms;
     
+    if (function_exists('dms_ecom_prime_attachment_ids') && function_exists('dms_ecom_get_term_meta_value')) {
+        $thumbnails = array();
+        foreach ($terms as $t) $thumbnails[] = dms_ecom_get_term_meta_value($t->term_id, 'thumbnail_id', 0);
+        dms_ecom_prime_attachment_ids($thumbnails);
+    }
+
     $term_ids = array_map('absint', wp_list_pluck((array) $terms, 'term_id'));
     $indexed_counts = class_exists('DMS_Catalog_Read_Model')
         ? DMS_Catalog_Read_Model::visible_category_counts($term_ids)
