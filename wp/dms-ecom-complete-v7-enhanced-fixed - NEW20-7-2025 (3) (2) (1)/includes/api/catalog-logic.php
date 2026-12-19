@@ -205,6 +205,8 @@ function dms_ecom_build_product_images_payload($product) {
 }
 }
 
+require_once __DIR__ . '/price-privacy.php';
+
 if (!function_exists('dms_ecom_get_request_user_context')) {
 function dms_ecom_get_request_user_context($request, $is_guest) {
     $current_user_id = $is_guest ? 0 : (function_exists('get_current_user_id') ? get_current_user_id() : 0);
