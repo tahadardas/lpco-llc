@@ -49,16 +49,18 @@ function dms_apply_product_ordering_args($args, $order_meta_key = '_custom_produ
     }
 
     unset($args['meta_key']);
-    $args['meta_query'] = dms_merge_product_order_meta_query(
-        isset($args['meta_query']) ? $args['meta_query'] : array(),
-        $order_meta_key
-    );
+    // The order value is joined once by dms_product_ordering_posts_clauses().
+    // Expressing it as an EXISTS / NOT EXISTS meta_query made MySQL join every
+    // meta row of every product (seconds per request), even when the result
+    // was then sorted by date.
     $args['orderby'] = array(
         'dms_order_exists' => 'ASC',
         'date' => 'DESC',
         'ID' => 'DESC',
     );
     $args['dms_order_meta_key'] = $order_meta_key;
+    // get_posts() suppresses filters by default, which would drop the ordering.
+    $args['suppress_filters'] = false;
     unset($args['order']);
 
     return $args;
@@ -88,7 +90,9 @@ function dms_product_ordering_posts_clauses($clauses, $query) {
 
     $orderby = $query->get('orderby');
     $orderby_keys = is_array($orderby) ? array_keys($orderby) : array();
-    if (($orderby_keys[0] ?? '') !== 'dms_order_exists') {
+    $first = $orderby_keys[0] ?? '';
+    $stock_first = 'stock_status' === $first && in_array('dms_order_exists', $orderby_keys, true);
+    if ('dms_order_exists' !== $first && !$stock_first) {
         return $clauses;
     }
 
@@ -109,7 +113,21 @@ function dms_product_ordering_posts_clauses($clauses, $query) {
         ? intval(DMS_ECOM_CUSTOM_PRODUCT_ORDER_DEFAULT)
         : 999999;
 
-    $clauses['orderby'] = "CASE WHEN {$alias}.meta_value IS NULL OR {$alias}.meta_value = '' THEN {$default_order} ELSE CAST({$alias}.meta_value AS SIGNED) END ASC, {$wpdb->posts}.menu_order ASC, {$wpdb->posts}.post_date DESC, {$wpdb->posts}.ID DESC";
+    // A product can hold more than one order row (leftover automatic value
+    // plus a manual one). Return it once, positioned by its smallest value.
+    if ('' === trim((string) ($clauses['groupby'] ?? ''))) {
+        $clauses['groupby'] = "{$wpdb->posts}.ID";
+    }
+
+    $manual = "MIN(CASE WHEN {$alias}.meta_value IS NULL OR {$alias}.meta_value = '' THEN {$default_order} ELSE CAST({$alias}.meta_value AS SIGNED) END) ASC, {$wpdb->posts}.menu_order ASC, {$wpdb->posts}.post_date DESC, {$wpdb->posts}.ID DESC";
+
+    if ($stock_first) {
+        // Keep WordPress's stock sorting first, then the manual order.
+        $stock = trim((string) strtok((string) $clauses['orderby'], ','));
+        $clauses['orderby'] = '' !== $stock ? "{$stock}, {$manual}" : $manual;
+    } else {
+        $clauses['orderby'] = $manual;
+    }
 
     return $clauses;
 }
