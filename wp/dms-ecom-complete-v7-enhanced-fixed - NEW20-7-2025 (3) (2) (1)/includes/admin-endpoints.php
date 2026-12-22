@@ -284,6 +284,12 @@ add_action('rest_api_init', function () {
         ),
     ));
 
+    register_rest_route('dms/v1/admin', '/term-ordering', array(
+        'methods' => WP_REST_Server::CREATABLE,
+        'callback' => 'dms_admin_save_term_ordering',
+        'permission_callback' => 'dms_admin_permissions',
+    ));
+
     register_rest_route('dms/v1/admin', '/brand-category-layout', array(
         array(
             'methods' => WP_REST_Server::READABLE,
@@ -2773,6 +2779,34 @@ if (!function_exists('dms_admin_get_ordering_config_v2')) {
                 'latest_products' => $products,
             ),
         ));
+    }
+}
+
+// A separate route prevents older servers from interpreting a partial save as a full configuration.
+if (!function_exists('dms_admin_save_term_ordering')) {
+    function dms_admin_save_term_ordering(WP_REST_Request $request) {
+        $body = dms_admin_request_body_v2($request);
+        $scope = $body['scope'] ?? '';
+        if (!in_array($scope, array('categories', 'brands'), true) || !isset($body['ids']) || !is_array($body['ids'])) {
+            return new WP_Error('invalid_term_order', 'Invalid term order.', array('status' => 400));
+        }
+        if (!function_exists('lpco_app_layout_config_save')) {
+            return new WP_Error('layout_unavailable', 'Layout storage unavailable.', array('status' => 503));
+        }
+        $taxonomy = $scope === 'categories' ? 'product_cat' : dms_admin_product_brand_taxonomy_v2();
+        if (!$taxonomy || !taxonomy_exists($taxonomy)) {
+            return new WP_Error('taxonomy_unavailable', 'Taxonomy unavailable.', array('status' => 400));
+        }
+        $ids = dms_admin_parse_id_list($body['ids']);
+        if (!$ids || count($ids) !== count($body['ids'])) {
+            return new WP_Error('invalid_term_ids', 'Invalid term IDs.', array('status' => 400));
+        }
+        $valid = get_terms(array('taxonomy' => $taxonomy, 'hide_empty' => false, 'fields' => 'ids', 'include' => $ids));
+        if (is_wp_error($valid) || count($valid) !== count($ids)) {
+            return new WP_Error('invalid_term_ids', 'Unknown term IDs.', array('status' => 400));
+        }
+        $saved = lpco_app_layout_config_save(array($scope => $ids), $scope);
+        return dms_admin_action_response('تم حفظ الترتيب بنجاح.', array('ordering' => $saved));
     }
 }
 

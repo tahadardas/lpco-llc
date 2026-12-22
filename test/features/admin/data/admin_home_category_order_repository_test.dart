@@ -16,32 +16,14 @@ class _OrderingAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
-    if (options.path != '/dms/v1/admin/ordering') {
+    if (options.path != '/dms/v1/admin/term-ordering' || options.method != 'POST') {
       return ResponseBody.fromString('{}', 404);
     }
-
-    if (options.method == 'GET') {
-      lastGetQuery = Map<String, dynamic>.from(options.queryParameters);
-      return _jsonResponse(<String, dynamic>{
-        'data': <String, dynamic>{
-          'config': <String, dynamic>{
-            'categories': <int>[1, 2, 3],
-            'brands': <int>[91, 92],
-            'hidden_categories': <int>[8],
-            'hidden_brands': <int>[93],
-            'featured_products': <int>[201, 202],
-            'slider_products': <int>[301],
-            'latest_products': <int>[401, 402],
-            'latest_mode': 'manual',
-          },
-          'available': <String, dynamic>{},
-        },
-      });
-    }
-
     postedBody = Map<String, dynamic>.from(options.data as Map);
     return _jsonResponse(<String, dynamic>{
-      'data': <String, dynamic>{'ordering': postedBody},
+      'data': <String, dynamic>{
+        'ordering': <String, dynamic>{postedBody!['scope'] as String: postedBody!['ids']},
+      },
     });
   }
 
@@ -70,15 +52,11 @@ void main() {
 
       await repository.updateHomeCategoryOrder(<int>[46, 497, 659]);
 
-      expect(adapter.lastGetQuery, isEmpty);
-      expect(adapter.postedBody?['categories'], <int>[46, 497, 659]);
-      expect(adapter.postedBody?['brands'], <int>[91, 92]);
-      expect(adapter.postedBody?['hidden_categories'], <int>[8]);
-      expect(adapter.postedBody?['hidden_brands'], <int>[93]);
-      expect(adapter.postedBody?['featured_products'], <int>[201, 202]);
-      expect(adapter.postedBody?['slider_products'], <int>[301]);
-      expect(adapter.postedBody?['latest_products'], <int>[401, 402]);
-      expect(adapter.postedBody?['latest_mode'], 'manual');
+      expect(adapter.lastGetQuery, isNull);
+      expect(adapter.postedBody, <String, dynamic>{
+        'scope': 'categories',
+        'ids': <int>[46, 497, 659],
+      });
     },
   );
 
@@ -90,14 +68,10 @@ void main() {
 
     await repository.updateHomeBrandOrder(<int>[92, 91]);
 
-    expect(adapter.lastGetQuery, <String, dynamic>{'scope': 'brands'});
-    expect(adapter.postedBody?['categories'], <int>[1, 2, 3]);
-    expect(adapter.postedBody?['brands'], <int>[92, 91]);
-    expect(adapter.postedBody?['hidden_categories'], <int>[8]);
-    expect(adapter.postedBody?['hidden_brands'], <int>[93]);
-    expect(adapter.postedBody?['featured_products'], <int>[201, 202]);
-    expect(adapter.postedBody?['slider_products'], <int>[301]);
-    expect(adapter.postedBody?['latest_products'], <int>[401, 402]);
-    expect(adapter.postedBody?['latest_mode'], 'manual');
+    expect(adapter.lastGetQuery, isNull);
+    expect(adapter.postedBody, <String, dynamic>{
+      'scope': 'brands',
+      'ids': <int>[92, 91],
+    });
   });
 }

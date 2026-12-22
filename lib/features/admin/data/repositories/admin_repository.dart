@@ -542,17 +542,22 @@ class AdminRepository {
     Map<String, dynamic>? queryParameters,
   }) async {
     const endpoint = '/dms/v1/admin/ordering';
+    final timer = Stopwatch()..start();
     try {
       final response = await _dio.get(
         endpoint,
         queryParameters: queryParameters,
         options: _adminOptions(),
       );
-      _logAdminApiResponse(endpoint, response);
+      if (kDebugMode) {
+        debugPrint('[ADMIN_ORDERING] scope=${queryParameters?['scope'] ?? 'full'} status=${response.statusCode} ms=${timer.elapsedMilliseconds}');
+      }
       final payload = _map(response.data, endpoint: endpoint);
       return AdminOrderingConfigModel.fromJson(_detail(payload));
     } catch (error) {
-      _logAdminApiError(endpoint, error);
+      if (kDebugMode) {
+        debugPrint('[ADMIN_ORDERING] failed=${error.runtimeType} ms=${timer.elapsedMilliseconds}');
+      }
       rethrow;
     }
   }
@@ -572,40 +577,27 @@ class AdminRepository {
     });
   }
 
-  Future<void> updateHomeCategoryOrder(List<int> categoryIds) async {
-    final expectedOrder = categoryIds
-        .where((id) => id > 0)
-        .toSet()
-        .toList(growable: false);
-    final current = await fetchOrderingConfig();
-    final saved = await updateOrderingConfig(
-      current.copyWith(categories: expectedOrder),
+  Future<void> _saveTermOrder(String scope, List<int> ids) async {
+    final expected = ids.where((id) => id > 0).toSet().toList();
+    final response = await _dio.post(
+      '/dms/v1/admin/term-ordering',
+      data: <String, dynamic>{'scope': scope, 'ids': expected},
+      options: _adminOptions(),
     );
-    if (!listEquals(saved.categories, expectedOrder)) {
-      throw const FormatException(
-        'Home category ordering save response verification failed',
-      );
+    final data = _actionData(_map(response.data, endpoint: '/dms/v1/admin/term-ordering'));
+    final ordering = data['ordering'];
+    if (ordering is! Map || !listEquals(ordering[scope] as List?, expected)) {
+      throw const FormatException('Term ordering save was not confirmed');
     }
   }
+
+  Future<void> updateHomeCategoryOrder(List<int> categoryIds) =>
+      _saveTermOrder('categories', categoryIds);
 
   Future<void> updateHomeBrandOrder(
     List<int> brandIds, {
     AdminOrderingConfigModel? currentConfig,
-  }) async {
-    final expectedOrder = brandIds
-        .where((id) => id > 0)
-        .toSet()
-        .toList(growable: false);
-    final current = currentConfig ?? await fetchBrandOrderingConfig();
-    final saved = await updateOrderingConfig(
-      current.copyWith(brands: expectedOrder),
-    );
-    if (!listEquals(saved.brands, expectedOrder)) {
-      throw const FormatException(
-        'Home brand ordering save response verification failed',
-      );
-    }
-  }
+  }) => _saveTermOrder('brands', brandIds);
 
   Future<AdminPagedResponse<AdminProductModel>> fetchProducts({
     int page = 1,

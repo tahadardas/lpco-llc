@@ -14,6 +14,7 @@ class _FakeBrandOrderingRepository extends AdminRepository {
 
   List<int> savedOrder;
   int saveCount = 0;
+  bool failSave = false;
 
   AdminOrderingConfigModel _config() {
     return AdminOrderingConfigModel(
@@ -51,6 +52,12 @@ class _FakeBrandOrderingRepository extends AdminRepository {
     AdminOrderingConfigModel? currentConfig,
   }) async {
     saveCount++;
+    if (failSave) {
+      throw DioException(
+        requestOptions: RequestOptions(path: '/term-ordering'),
+        type: DioExceptionType.receiveTimeout,
+      );
+    }
     savedOrder = List<int>.from(brandIds);
   }
 }
@@ -68,6 +75,37 @@ class _DelayedBrandOrderingRepository extends AdminRepository {
 }
 
 void main() {
+  testWidgets('timeout keeps edits and allows retry without reporting success', (
+    tester,
+  ) async {
+    final repository = _FakeBrandOrderingRepository()..failSave = true;
+    await tester.pumpWidget(MaterialApp(
+      home: AdminBrandOrderingScreen(
+        repository: repository,
+        onOrderPersisted: () async {},
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final position = find.descendant(
+      of: find.byKey(const ValueKey<String>('brand_position_13')),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(position, '1');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('حفظ التغييرات'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('لم يتأكد حفظ الترتيب'), findsOneWidget);
+    expect(find.text('تم حفظ ترتيب العلامات وتحديثه لجميع الأعضاء.'), findsNothing);
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey<String>('brand_order_13'))).dy,
+      lessThan(tester.getTopLeft(find.byKey(const ValueKey<String>('brand_order_11'))).dy),
+    );
+    repository.failSave = false;
+    await tester.tap(find.text('حفظ التغييرات'));
+    await tester.pumpAndSettle();
+    expect(repository.savedOrder, <int>[13, 11, 12]);
+  });
   testWidgets(
     'cached catalog brands stay visible while admin config is loading or fails',
     (tester) async {

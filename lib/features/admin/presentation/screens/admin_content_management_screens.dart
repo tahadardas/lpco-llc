@@ -1,6 +1,6 @@
-import 'dart:async';
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,9 +10,22 @@ import 'package:lpco_llc/core/widgets/app_network_image.dart';
 import 'package:lpco_llc/features/admin/data/models/admin_models.dart';
 import 'package:lpco_llc/features/admin/data/repositories/admin_repository.dart';
 import 'package:lpco_llc/features/admin/presentation/widgets/admin_module_widgets.dart';
-import 'package:lpco_llc/features/products/data/models/brand_model.dart';
 import 'package:lpco_llc/features/products/data/repositories/product_repository.dart';
 import 'package:lpco_llc/features/products/presentation/cubit/product_cubit.dart';
+
+String _orderingErrorMessage(Object error, String fallback) {
+  if (error is DioException) {
+    if (error.type == DioExceptionType.connectionTimeout ||
+        error.type == DioExceptionType.receiveTimeout ||
+        error.type == DioExceptionType.sendTimeout) {
+      return 'انتهت مهلة الاتصال ولم يتأكد حفظ الترتيب. احتفظ بالتعديلات وتحقق من الاتصال قبل إعادة المحاولة.';
+    }
+    if (error.type == DioExceptionType.connectionError) {
+      return 'تعذر الاتصال بالخادم ولم يتأكد حفظ الترتيب. حاول مجدداً بعد عودة الاتصال.';
+    }
+  }
+  return ApiContract.safeMessageFromException(error, fallback: fallback);
+}
 
 class AdminHomeBannerScreen extends StatefulWidget {
   const AdminHomeBannerScreen({super.key});
@@ -1439,125 +1452,29 @@ class AdminBrandOrderingScreen extends StatefulWidget {
 
 class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
   late final AdminRepository _repository;
-  late final ProductRepository _productRepository;
   late Future<AdminOrderingConfigModel> _future;
   final TextEditingController _searchController = TextEditingController();
 
   AdminOrderingConfigModel? _current;
   List<AdminTermModel> _catalogBrands = <AdminTermModel>[];
   List<int> _orderedIds = <int>[];
-  bool _catalogSeeded = false;
-  bool _catalogLoading = true;
-  String _catalogError = '';
   bool _saving = false;
-  StreamSubscription<ProductState>? _productSubscription;
 
   @override
   void initState() {
     super.initState();
     _repository = widget.repository ?? AdminRepository();
-    _productRepository = widget.productRepository ?? ProductRepository();
     _catalogBrands = List<AdminTermModel>.from(widget.initialBrands);
     _orderedIds = _catalogBrands.map((brand) => brand.id).toList();
     _future = _load();
-    unawaited(_loadCatalogBrands());
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_catalogSeeded) return;
-    _catalogSeeded = true;
-    if (_catalogBrands.isNotEmpty) return;
-    try {
-      final cubit = context.read<ProductCubit>();
-      _applyCatalogState(cubit.state);
-      _productSubscription = cubit.stream.listen((state) {
-        if (!mounted || state.brands.isEmpty) return;
-        setState(() => _applyCatalogState(state));
-      });
-    } catch (_) {
-      // Widget tests can inject [initialBrands] without a ProductCubit.
-    }
-  }
-
-  void _applyCatalogState(ProductState state) {
-    _applyCatalogBrands(state.brands);
-  }
-
-  void _applyCatalogBrands(List<BrandModel> brands) {
-    final catalog = brands
-        .where((brand) => brand.id > 0 && brand.name.trim().isNotEmpty)
-        .map(
-          (brand) => AdminTermModel(
-            id: brand.id,
-            name: brand.name,
-            slug: brand.slug,
-            imageUrl: brand.imageUrl,
-            menuOrder: brand.menuOrder,
-            showInApp: brand.showInApp,
-            hidden: brand.hidden,
-          ),
-        )
-        .toList(growable: false);
-    if (catalog.isEmpty) return;
-    _catalogBrands = _mergeBrands(
-      catalog: catalog,
-      admin: _current?.availableBrands ?? const <AdminTermModel>[],
-    );
-    final availableIds = _catalogBrands.map((brand) => brand.id).toSet();
-    final nextOrder = _orderedIds
-        .where(availableIds.contains)
-        .toList(growable: true);
-    nextOrder.addAll(
-      _catalogBrands
-          .map((brand) => brand.id)
-          .where((id) => !nextOrder.contains(id)),
-    );
-    _orderedIds = nextOrder;
-  }
-
-  Future<void> _loadCatalogBrands() async {
-    if (mounted) {
-      setState(() {
-        _catalogLoading = true;
-        _catalogError = '';
-      });
-    }
-    try {
-      final cached = await _productRepository.getCachedBrands(guest: false);
-      if (cached.isNotEmpty && mounted) {
-        setState(() => _applyCatalogBrands(cached));
-      }
-
-      final brands = await _productRepository
-          .getBrands(guest: false, forceRefresh: false)
-          .timeout(const Duration(seconds: 20));
-      if (brands.isNotEmpty && mounted) {
-        setState(() => _applyCatalogBrands(brands));
-      }
-    } catch (error) {
-      if (mounted && _catalogBrands.isEmpty) {
-        setState(() {
-          _catalogError = ApiContract.safeMessageFromException(
-            error,
-            fallback: 'تعذر تحميل العلامات التجارية حالياً.',
-          );
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _catalogLoading = false);
-    }
   }
 
   void _retryLoading() {
     setState(() => _future = _load());
-    unawaited(_loadCatalogBrands());
   }
 
   @override
   void dispose() {
-    _productSubscription?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -1690,7 +1607,7 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
   }
 
   Future<void> _save() async {
-    if (_orderedIds.isEmpty) return;
+    if (_saving || _orderedIds.isEmpty) return;
     final config = _current;
     if (config == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1746,12 +1663,9 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
       );
     } catch (error) {
       if (!mounted) return;
-      final message = ApiContract.safeMessageFromException(
-        error,
-        fallback: serverConfirmed
-            ? 'تم الحفظ على الخادم، لكن تعذر التحقق من تحديث واجهة التطبيق الآن.'
-            : 'تعذر حفظ ترتيب العلامات التجارية حالياً.',
-      );
+      final message = serverConfirmed
+          ? 'تم الحفظ على الخادم، لكن تعذر التحقق من تحديث واجهة التطبيق الآن.'
+          : _orderingErrorMessage(error, 'تعذر حفظ ترتيب العلامات التجارية حالياً.');
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(message)));
@@ -1840,13 +1754,13 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
               ? _catalogBrands
               : (snapshot.data?.availableBrands ?? const <AdminTermModel>[]);
           final waiting = snapshot.connectionState == ConnectionState.waiting;
-          if (brands.isEmpty && (waiting || _catalogLoading)) {
+          if (brands.isEmpty && waiting) {
             return const Center(child: CircularProgressIndicator());
           }
           if (brands.isEmpty && snapshot.hasError) {
             return AdminScreenError(
               message:
-                  'تعذر تحميل العلامات التجارية وإعدادات الترتيب. تحقق من الاتصال وصلاحية حساب الإدارة ثم أعد المحاولة.${_catalogError.isEmpty ? '' : ' $_catalogError'}',
+                  'تعذر تحميل العلامات التجارية وإعدادات الترتيب. تحقق من الاتصال وصلاحية حساب الإدارة ثم أعد المحاولة.',
               onRetry: _retryLoading,
             );
           }
@@ -2295,12 +2209,9 @@ class _AdminBrandCategoryLayoutScreenState
       );
     } catch (error) {
       if (!mounted) return;
-      final safeMessage = ApiContract.safeMessageFromException(
-        error,
-        fallback: serverConfirmed
-            ? 'تم حفظ الترتيب على الخادم، لكن تعذر تحديث الواجهة الرئيسية الآن. اسحب الصفحة الرئيسية للتحديث.'
-            : 'تعذر حفظ ترتيب تصنيفات الواجهة الرئيسية حالياً.',
-      );
+      final safeMessage = serverConfirmed
+          ? 'تم حفظ الترتيب على الخادم، لكن تعذر تحديث الواجهة الرئيسية الآن. اسحب الصفحة الرئيسية للتحديث.'
+          : _orderingErrorMessage(error, 'تعذر حفظ ترتيب تصنيفات الواجهة الرئيسية حالياً.');
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(safeMessage)));

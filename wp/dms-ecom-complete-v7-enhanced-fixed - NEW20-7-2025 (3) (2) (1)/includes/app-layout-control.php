@@ -73,7 +73,7 @@ if (!function_exists('lpco_app_layout_config_save')) {
 /**
  * Save layout config.
  */
-function lpco_app_layout_config_save($input) {
+function lpco_app_layout_config_save($input, $sync_scope = null) {
     $config = lpco_app_layout_config_defaults();
     $existing = lpco_app_layout_config_get();
     $config['categories'] = array_key_exists('categories', $input)
@@ -106,11 +106,15 @@ function lpco_app_layout_config_save($input) {
         update_option(LPCO_APP_LAYOUT_CONFIG_OPTION, $config, false);
     }
     if (function_exists('lpco_app_layout_sync_term_menu_order')) {
-        lpco_app_layout_sync_term_menu_order('product_cat', $config['categories']);
+        if ($sync_scope === null || $sync_scope === 'categories') {
+            lpco_app_layout_sync_term_menu_order('product_cat', $config['categories']);
+        }
         $brand_taxonomy = function_exists('taxonomy_exists') && taxonomy_exists('product_brand')
             ? 'product_brand'
             : 'product_tag';
-        lpco_app_layout_sync_term_menu_order($brand_taxonomy, $config['brands']);
+        if ($sync_scope === null || $sync_scope === 'brands') {
+            lpco_app_layout_sync_term_menu_order($brand_taxonomy, $config['brands']);
+        }
     }
     if (function_exists('lpco_dms_bump_catalog_version')) {
         lpco_dms_bump_catalog_version('home_layout_updated');
@@ -135,6 +139,7 @@ function lpco_app_layout_sync_term_menu_order($taxonomy, $ordered_ids) {
     }
 
     $ordered_ids = lpco_app_layout_normalize_ids($ordered_ids);
+    $ordered_lookup = array_fill_keys($ordered_ids, true);
     $position = 0;
     foreach ($ordered_ids as $term_id) {
         update_term_meta($term_id, 'menu_order', $position++);
@@ -151,7 +156,7 @@ function lpco_app_layout_sync_term_menu_order($taxonomy, $ordered_ids) {
 
     foreach ((array) $terms as $term_id) {
         $term_id = absint($term_id);
-        if ($term_id <= 0 || in_array($term_id, $ordered_ids, true)) {
+        if ($term_id <= 0 || isset($ordered_lookup[$term_id])) {
             continue;
         }
         update_term_meta($term_id, 'menu_order', $position++);
