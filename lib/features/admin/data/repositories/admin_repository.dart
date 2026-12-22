@@ -562,42 +562,71 @@ class AdminRepository {
     }
   }
 
+  void _requireRevision(bool supported, String revision) {
+    if (!supported || revision.isEmpty) {
+      throw const FormatException('The server does not support safe ordering saves');
+    }
+  }
+
   Future<AdminOrderingConfigModel> updateOrderingConfig(
     AdminOrderingConfigModel config,
   ) async {
+    _requireRevision(config.supportsConcurrency, config.storageRevision);
     final response = await _dio.post(
       '/dms/v1/admin/ordering',
       data: config.toJson(),
       options: _adminOptions(),
     );
-    final payload = _map(response.data, endpoint: '/dms/v1/admin/ordering');
-    final data = _actionData(payload);
-    return AdminOrderingConfigModel.fromJson(<String, dynamic>{
-      'config': data['ordering'],
-    });
+    final data = _actionData(_map(response.data, endpoint: '/dms/v1/admin/ordering'));
+    final ordering = data['ordering'];
+    if (ordering is! Map || ordering['concurrency_protocol'] != 1) {
+      throw const FormatException('Ordering save was not confirmed');
+    }
+    final persisted = await fetchOrderingConfig();
+    final expected = config.toJson()..remove('storage_revision');
+    final actual = persisted.toJson()..remove('storage_revision');
+    if (!persisted.supportsConcurrency || jsonEncode(expected) != jsonEncode(actual)) {
+      throw const FormatException('Ordering save could not be verified');
+    }
+    return persisted;
   }
 
-  Future<void> _saveTermOrder(String scope, List<int> ids) async {
+  Future<AdminOrderingConfigModel> _saveTermOrder(String scope, List<int> ids, String revision, bool supported) async {
+    _requireRevision(supported, revision);
     final expected = ids.where((id) => id > 0).toSet().toList();
     final response = await _dio.post(
       '/dms/v1/admin/term-ordering',
-      data: <String, dynamic>{'scope': scope, 'ids': expected},
+      data: <String, dynamic>{'scope': scope, 'ids': expected, 'storage_revision': revision},
       options: _adminOptions(),
     );
     final data = _actionData(_map(response.data, endpoint: '/dms/v1/admin/term-ordering'));
     final ordering = data['ordering'];
-    if (ordering is! Map || !listEquals(ordering[scope] as List?, expected)) {
+    if (ordering is! Map || ordering['concurrency_protocol'] != 1 ||
+        !listEquals(ordering[scope] as List?, expected)) {
       throw const FormatException('Term ordering save was not confirmed');
     }
+    final persisted = await _fetchOrderingConfig(
+      queryParameters: <String, dynamic>{'scope': scope},
+    );
+    final actual = scope == 'categories' ? persisted.categories : persisted.brands;
+    if (!persisted.supportsConcurrency || !listEquals(actual, expected)) {
+      throw const FormatException('Term ordering save could not be verified');
+    }
+    return persisted;
   }
 
-  Future<void> updateHomeCategoryOrder(List<int> categoryIds) =>
-      _saveTermOrder('categories', categoryIds);
+  Future<void> updateHomeCategoryOrder(List<int> categoryIds, {
+    String storageRevision = '',
+    bool supportsConcurrency = false,
+  }) async {
+    await _saveTermOrder('categories', categoryIds, storageRevision, supportsConcurrency);
+  }
 
-  Future<void> updateHomeBrandOrder(
+  Future<AdminOrderingConfigModel> updateHomeBrandOrder(
     List<int> brandIds, {
     AdminOrderingConfigModel? currentConfig,
-  }) => _saveTermOrder('brands', brandIds);
+  }) => _saveTermOrder('brands', brandIds, currentConfig?.storageRevision ?? '',
+      currentConfig?.supportsConcurrency ?? false);
 
   Future<AdminPagedResponse<AdminProductModel>> fetchProducts({
     int page = 1,
@@ -630,7 +659,7 @@ class AdminRepository {
   }
 
   Future<AdminBrandCategoryLayoutModel> fetchBrandCategoryLayout() async {
-    final response = await _dio.get('/dms/v1/admin/brand-category-layout');
+    final response = await _dio.get('/dms/v1/admin/brand-category-layout', options: _adminOptions());
     final payload = _decodePayload(response.data);
     return AdminBrandCategoryLayoutModel.fromPayload(_unwrapData(payload));
   }
@@ -638,45 +667,28 @@ class AdminRepository {
   Future<AdminBrandCategoryLayoutModel> updateBrandCategoryLayout(
     AdminBrandCategoryLayoutModel layout,
   ) async {
+    _requireRevision(layout.supportsConcurrency, layout.layoutRevision);
     final response = await _dio.post(
       '/dms/v1/admin/brand-category-layout',
       data: layout.toJson(),
+      options: _adminOptions(),
     );
-    final payload = _decodePayload(response.data);
-    final data = _unwrapData(payload);
-    final saved = AdminBrandCategoryLayoutModel.fromPayload(<String, dynamic>{
-      'layout': data is Map ? data['layout'] : data,
-      'available': <String, dynamic>{
-        'brands': layout.availableBrands.map((brand) {
-          return <String, dynamic>{
-            'id': brand.id,
-            'name': brand.name,
-            'slug': brand.slug,
-            'image_url': brand.imageUrl,
-            'menu_order': brand.menuOrder,
-            'hidden': brand.hidden,
-            'show_in_app': brand.showInApp,
-          };
-        }).toList(),
-        'categories': layout.availableCategories.map((category) {
-          return <String, dynamic>{
-            'id': category.id,
-            'name': category.name,
-            'slug': category.slug,
-            'image_url': category.imageUrl,
-            'menu_order': category.menuOrder,
-            'hidden': category.hidden,
-            'show_in_app': category.showInApp,
-          };
-        }).toList(),
-      },
-    });
-    return saved.availableBrands.isEmpty && saved.availableCategories.isEmpty
-        ? saved.copyWith(
-            availableBrands: layout.availableBrands,
-            availableCategories: layout.availableCategories,
-          )
-        : saved;
+    final data = _unwrapData(_decodePayload(response.data));
+    if (data is! Map || data['concurrency_protocol'] != 1 || data['layout_revision'] == null) {
+      throw const FormatException('Brand category save was not confirmed');
+    }
+    final persisted = await fetchBrandCategoryLayout();
+    if (!persisted.supportsConcurrency || persisted.layout.length != layout.layout.length) {
+      throw const FormatException('Brand category save could not be verified');
+    }
+    for (final entry in layout.layout.entries) {
+      final actual = persisted.layout[entry.key];
+      if (actual == null || !listEquals(actual.categoryIds, entry.value.categoryIds) ||
+          !listEquals(actual.hiddenCategoryIds, entry.value.hiddenCategoryIds)) {
+        throw const FormatException('Brand category save could not be verified');
+      }
+    }
+    return persisted;
   }
 
   Future<AdminProductModel> fetchProductDetails(int productId) async {

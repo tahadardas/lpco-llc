@@ -17,7 +17,7 @@ function dms_get_user_orders($request) {
     $page = $request->get_param('page') ?: 1;
     $current_user_id = function_exists('get_current_user_id') ? get_current_user_id() : 0;
     
-    if ($current_user_id && intval($current_user_id) !== intval($user_id)) {
+    if (!$current_user_id || intval($current_user_id) !== intval($user_id)) {
         return new WP_Error('forbidden_orders', 'ليس لديك صلاحية لعرض طلبات هذا المستخدم', array('status' => 403));
     }
     

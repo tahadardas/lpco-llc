@@ -1992,18 +1992,17 @@ function lpco_brand_category_layout_get() {
 }
 
 if (!function_exists('lpco_brand_category_layout_save')) {
-function lpco_brand_category_layout_save($input) {
-    $layout = lpco_brand_category_layout_normalize(is_array($input) ? $input : array());
-    if (function_exists('update_option')) {
-        update_option('lpco_brand_category_layout', $layout, false);
-    }
-    if (function_exists('lpco_dms_bump_catalog_version')) {
-        lpco_dms_bump_catalog_version('brand_category_layout_save');
-    }
-    if (function_exists('lpco_dms_clear_catalog_cache')) {
-        lpco_dms_clear_catalog_cache('brand_category_layout_save', 0);
-    }
-    return $layout;
+function lpco_brand_category_layout_save($input, $revision = null) {
+    $result = lpco_layout_storage_save('lpco_brand_category_layout', $revision,
+        function($existing) use ($input) {
+            $layout = lpco_brand_category_layout_normalize($input);
+            // Preserve a unique generation even for an empty or repeated layout.
+            $layout['__lpco_storage_generation'] = wp_generate_uuid4();
+            return $layout;
+        });
+    if (is_wp_error($result)) { return $result; }
+    $result['value'] = lpco_brand_category_layout_normalize($result['value']);
+    return $result;
 }
 }
 

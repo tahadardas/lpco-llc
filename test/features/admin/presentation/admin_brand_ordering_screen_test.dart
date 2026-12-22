@@ -18,6 +18,8 @@ class _FakeBrandOrderingRepository extends AdminRepository {
 
   AdminOrderingConfigModel _config() {
     return AdminOrderingConfigModel(
+      storageRevision: 'test-revision',
+      supportsConcurrency: true,
       categories: const <int>[1, 2],
       brands: List<int>.from(savedOrder),
       hiddenCategories: const <int>[2],
@@ -47,7 +49,7 @@ class _FakeBrandOrderingRepository extends AdminRepository {
       _config();
 
   @override
-  Future<void> updateHomeBrandOrder(
+  Future<AdminOrderingConfigModel> updateHomeBrandOrder(
     List<int> brandIds, {
     AdminOrderingConfigModel? currentConfig,
   }) async {
@@ -59,6 +61,7 @@ class _FakeBrandOrderingRepository extends AdminRepository {
       );
     }
     savedOrder = List<int>.from(brandIds);
+    return _config();
   }
 }
 

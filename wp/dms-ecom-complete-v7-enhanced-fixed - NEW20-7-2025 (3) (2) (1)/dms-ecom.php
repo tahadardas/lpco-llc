@@ -2,10 +2,28 @@
 /*
 Plugin Name: LPCO LLC Commerce API
 Description: نظام تسجيل وتصنيف زبائن وأسعار حسب التصنيف مع استيراد وتصدير، متوافقة مع ووكومرس.
-Version: 7.1.1
+Version: 7.1.2
 Author: dms
 */
 if (!defined('ABSPATH')) exit;
+
+require_once __DIR__ . '/includes/activation-safety.php';
+$lpco_712_self = plugin_basename(__FILE__);
+lpco_712_register_activation_preflight($lpco_712_self);
+
+// Reject a second copy before loading any global LPCO symbols.
+if (lpco_712_other_active_copy($lpco_712_self) || defined('DMS_ECOM_PATH') || function_exists('dms_api_success') ||
+    class_exists('DMS_Cache_Manager', false) || class_exists('DMS_Plugin_Bootstrap', false)) {
+    register_activation_hook(__FILE__, static function () {
+        wp_die('LPCO is already loaded. Use one plugin directory.', 'LPCO activation blocked', array('response' => 409, 'back_link' => true));
+    });
+    add_action('admin_notices', static function () {
+        if (current_user_can('activate_plugins')) {
+            echo '<div class="notice notice-error"><p>LPCO could not load because its symbols are already in use.</p></div>';
+        }
+    });
+    return;
+}
 
 // Load API Foundations Early (to prevent TypeError during early REST requests)
 require_once plugin_dir_path(__FILE__) . 'includes/api/contracts.php';

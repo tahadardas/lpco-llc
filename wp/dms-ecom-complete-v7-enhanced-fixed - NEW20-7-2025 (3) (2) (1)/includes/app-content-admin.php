@@ -105,9 +105,8 @@ if (!function_exists('lpco_app_content_admin_save')) {
             );
         }
 
-        $saved_banners = dms_app_home_banners_save(array('items' => $banner_items));
-
-        $layout = lpco_app_layout_config_get();
+        $layout = lpco_app_layout_storage_get();
+        if (is_wp_error($layout)) { return $layout; }
         $saved_layout = lpco_app_layout_config_save(array(
             'categories' => $layout['categories'],
             'brands' => $layout['brands'],
@@ -119,7 +118,9 @@ if (!function_exists('lpco_app_content_admin_save')) {
             'latest_mode' => isset($_POST['latest_mode']) && $_POST['latest_mode'] === 'manual'
                 ? 'manual'
                 : 'auto',
-        ));
+        ), null, isset($_POST['storage_revision']) ? sanitize_text_field(wp_unslash($_POST['storage_revision'])) : null);
+        if (is_wp_error($saved_layout)) { return $saved_layout; }
+        $saved_banners = dms_app_home_banners_save(array('items' => $banner_items));
 
         $verified_banners = dms_app_home_banners_get();
         $verified_layout = lpco_app_layout_config_get();
@@ -341,6 +342,8 @@ if (!function_exists('lpco_app_content_admin_render')) {
 
             <form method="post" id="lpco-app-content-form">
                 <?php wp_nonce_field('lpco_app_content_save', 'lpco_app_content_nonce'); ?>
+                <?php $storage = lpco_app_layout_storage_get(); ?>
+                <input type="hidden" name="storage_revision" value="<?php echo esc_attr(is_wp_error($storage) ? '' : $storage['storage_revision']); ?>">
 
                 <section class="lpco-content-card">
                     <div class="lpco-section-head">

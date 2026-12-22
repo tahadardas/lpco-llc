@@ -880,6 +880,8 @@ class AdminPopupConfigModel {
 }
 
 class AdminOrderingConfigModel {
+  final String storageRevision;
+  final bool supportsConcurrency;
   final List<int> categories;
   final List<int> brands;
   final List<int> hiddenCategories;
@@ -894,6 +896,8 @@ class AdminOrderingConfigModel {
   final List<AdminProductOrderOptionModel> availableFeaturedProducts;
 
   const AdminOrderingConfigModel({
+    this.storageRevision = '',
+    this.supportsConcurrency = false,
     required this.categories,
     required this.brands,
     required this.hiddenCategories,
@@ -916,6 +920,8 @@ class AdminOrderingConfigModel {
       (json['available'] as Map?) ?? const <String, dynamic>{},
     );
     return AdminOrderingConfigModel(
+      storageRevision: TextSanitizer.fix(config['storage_revision'] ?? ''),
+      supportsConcurrency: config['concurrency_protocol'] == 1,
       categories: ((config['categories'] as List?) ?? const <dynamic>[])
           .map(_toInt)
           .where((id) => id > 0)
@@ -982,6 +988,7 @@ class AdminOrderingConfigModel {
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
+      'storage_revision': storageRevision,
       'categories': categories,
       'brands': brands,
       'hidden_categories': hiddenCategories,
@@ -994,6 +1001,8 @@ class AdminOrderingConfigModel {
   }
 
   AdminOrderingConfigModel copyWith({
+    String? storageRevision,
+    bool? supportsConcurrency,
     List<int>? categories,
     List<int>? brands,
     List<int>? hiddenCategories,
@@ -1008,6 +1017,8 @@ class AdminOrderingConfigModel {
     List<AdminProductOrderOptionModel>? availableFeaturedProducts,
   }) {
     return AdminOrderingConfigModel(
+      storageRevision: storageRevision ?? this.storageRevision,
+      supportsConcurrency: supportsConcurrency ?? this.supportsConcurrency,
       categories: categories ?? this.categories,
       brands: brands ?? this.brands,
       hiddenCategories: hiddenCategories ?? this.hiddenCategories,
@@ -1082,11 +1093,17 @@ class AdminBrandCategoryLayoutEntry {
 }
 
 class AdminBrandCategoryLayoutModel {
+  final String layoutRevision;
+  final String homeOrderingRevision;
+  final bool supportsConcurrency;
   final Map<String, AdminBrandCategoryLayoutEntry> layout;
   final List<AdminTermModel> availableBrands;
   final List<AdminTermModel> availableCategories;
 
   const AdminBrandCategoryLayoutModel({
+    this.layoutRevision = '',
+    this.homeOrderingRevision = '',
+    this.supportsConcurrency = false,
     required this.layout,
     required this.availableBrands,
     required this.availableCategories,
@@ -1116,6 +1133,9 @@ class AdminBrandCategoryLayoutModel {
     }
 
     return AdminBrandCategoryLayoutModel(
+      layoutRevision: TextSanitizer.fix(json['layout_revision'] ?? ''),
+      homeOrderingRevision: TextSanitizer.fix(json['home_ordering_revision'] ?? ''),
+      supportsConcurrency: json['concurrency_protocol'] == 1,
       layout: layout,
       availableBrands:
           _asList(
@@ -1150,16 +1170,23 @@ class AdminBrandCategoryLayoutModel {
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
+      'layout_revision': layoutRevision,
       'layout': layout.map((key, value) => MapEntry(key, value.toJson())),
     };
   }
 
   AdminBrandCategoryLayoutModel copyWith({
+    String? layoutRevision,
+    String? homeOrderingRevision,
+    bool? supportsConcurrency,
     Map<String, AdminBrandCategoryLayoutEntry>? layout,
     List<AdminTermModel>? availableBrands,
     List<AdminTermModel>? availableCategories,
   }) {
     return AdminBrandCategoryLayoutModel(
+      layoutRevision: layoutRevision ?? this.layoutRevision,
+      homeOrderingRevision: homeOrderingRevision ?? this.homeOrderingRevision,
+      supportsConcurrency: supportsConcurrency ?? this.supportsConcurrency,
       layout: layout ?? this.layout,
       availableBrands: availableBrands ?? this.availableBrands,
       availableCategories: availableCategories ?? this.availableCategories,

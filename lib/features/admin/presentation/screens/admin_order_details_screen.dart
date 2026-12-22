@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:printing/printing.dart';
+import 'package:lpco_llc/core/network/authenticated_invoice.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:lpco_llc/app/router/app_routes.dart';
@@ -499,13 +500,9 @@ class _AdminOrderDetailsScreenState extends State<AdminOrderDetailsScreen> {
           if (order.invoiceUrl.isNotEmpty) ...<Widget>[
             const SizedBox(height: 8),
             TextButton.icon(
-              onPressed: () async {
-                final uri = Uri.tryParse(order.invoiceUrl);
-                if (uri == null) return;
-                await launchUrl(uri, mode: LaunchMode.externalApplication);
-              },
+              onPressed: () => showAuthenticatedInvoice(context, order.id),
               icon: const Icon(Icons.link),
-              label: const Text('فتح رابط الفاتورة من السيرفر'),
+              label: const Text('فتح الفاتورة من السيرفر'),
             ),
           ],
         ],

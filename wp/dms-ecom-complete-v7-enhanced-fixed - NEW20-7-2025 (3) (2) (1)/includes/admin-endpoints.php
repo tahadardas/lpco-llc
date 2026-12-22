@@ -346,9 +346,16 @@ if (!function_exists('dms_admin_get_brand_category_layout_v2')) {
         $brand_taxonomy = function_exists('dms_admin_product_brand_taxonomy_v2')
             ? dms_admin_product_brand_taxonomy_v2()
             : ((function_exists('taxonomy_exists') && taxonomy_exists('product_brand')) ? 'product_brand' : 'product_tag');
-        $layout = function_exists('lpco_brand_category_layout_get') ? lpco_brand_category_layout_get() : array();
+        $snapshot = lpco_layout_storage_snapshot('lpco_brand_category_layout');
+        if (is_wp_error($snapshot)) { return $snapshot; }
+        $home = lpco_app_layout_storage_get();
+        if (is_wp_error($home)) { return $home; }
+        $layout = lpco_brand_category_layout_normalize(is_array($snapshot['value']) ? $snapshot['value'] : array());
         return dms_admin_detail_response(array(
             'layout' => $layout,
+            'layout_revision' => $snapshot['revision'],
+            'home_ordering_revision' => $home['storage_revision'],
+            'concurrency_protocol' => 1,
             'available' => array(
                 'brands' => dms_admin_ordering_term_list_v2($brand_taxonomy),
                 'categories' => dms_admin_ordering_term_list_v2('product_cat'),
@@ -378,10 +385,11 @@ if (!function_exists('dms_admin_save_brand_category_layout_v2')) {
                 'updated_at' => function_exists('current_time') ? current_time('mysql', true) : gmdate('Y-m-d H:i:s'),
             );
         }
-        $saved = function_exists('lpco_brand_category_layout_save')
-            ? lpco_brand_category_layout_save($normalized)
-            : $normalized;
-        return dms_admin_action_response('تم حفظ تصنيفات العلامات التجارية بنجاح.', array('layout' => $saved));
+        $saved = lpco_brand_category_layout_save($normalized, $body['layout_revision'] ?? null);
+        if (is_wp_error($saved)) { return $saved; }
+        return dms_admin_action_response('تم حفظ تصنيفات العلامات التجارية بنجاح.', array(
+            'layout' => $saved['value'], 'layout_revision' => $saved['revision'], 'concurrency_protocol' => 1
+        ));
     }
 }
 
@@ -1077,11 +1085,7 @@ if (!function_exists('dms_admin_order_invoice_url')) {
         if (!function_exists('dms_invoice_issue_token') || !function_exists('dms_invoice_get_download_url')) {
             return '';
         }
-        $token = dms_invoice_issue_token((int) $order_id, DAY_IN_SECONDS);
-        if (empty($token)) {
-            return '';
-        }
-        return dms_invoice_get_download_url((int) $order_id, $token);
+        return dms_ecom_safe_invoice_url((int) $order_id);
     }
 }
 
@@ -2764,15 +2768,17 @@ if (!function_exists('dms_admin_ordering_products_v2')) {
 
 if (!function_exists('dms_admin_get_ordering_config_v2')) {
     function dms_admin_get_ordering_config_v2(WP_REST_Request $request) {
-        $config = function_exists('lpco_app_layout_config_get') ? lpco_app_layout_config_get() : array();
+        $config = lpco_app_layout_storage_get();
+        if (is_wp_error($config)) { return $config; }
         $scope = sanitize_key((string) $request->get_param('scope'));
         $brand_only = $scope === 'brands';
-        $products = $brand_only ? array() : dms_admin_ordering_products_v2();
+        $term_only = in_array($scope, array('brands', 'categories'), true);
+        $products = $term_only ? array() : dms_admin_ordering_products_v2();
         return dms_admin_detail_response(array(
             'config' => $config,
             'available' => array(
                 'categories' => $brand_only ? array() : dms_admin_ordering_term_list_v2('product_cat'),
-                'brands' => dms_admin_ordering_term_list_v2(dms_admin_product_brand_taxonomy_v2()),
+                'brands' => $scope === 'categories' ? array() : dms_admin_ordering_term_list_v2(dms_admin_product_brand_taxonomy_v2()),
                 'products' => $products,
                 'slider_products' => $products,
                 'featured_products' => $products,
@@ -2805,7 +2811,8 @@ if (!function_exists('dms_admin_save_term_ordering')) {
         if (is_wp_error($valid) || count($valid) !== count($ids)) {
             return new WP_Error('invalid_term_ids', 'Unknown term IDs.', array('status' => 400));
         }
-        $saved = lpco_app_layout_config_save(array($scope => $ids), $scope);
+        $saved = lpco_app_layout_config_save(array($scope => $ids), $scope, $body['storage_revision'] ?? null);
+        if (is_wp_error($saved)) { return $saved; }
         return dms_admin_action_response('تم حفظ الترتيب بنجاح.', array('ordering' => $saved));
     }
 }
@@ -2823,7 +2830,8 @@ if (!function_exists('dms_admin_save_ordering_config_v2')) {
             'latest_products' => dms_admin_parse_id_list($body['latest_products'] ?? array()),
             'latest_mode' => ($body['latest_mode'] ?? 'auto') === 'manual' ? 'manual' : 'auto',
         );
-        $saved = function_exists('lpco_app_layout_config_save') ? lpco_app_layout_config_save($input) : $input;
+        $saved = lpco_app_layout_config_save($input, null, $body['storage_revision'] ?? null);
+        if (is_wp_error($saved)) { return $saved; }
         return dms_admin_action_response('تم حفظ ترتيب الواجهة بنجاح.', array('ordering' => $saved));
     }
 }

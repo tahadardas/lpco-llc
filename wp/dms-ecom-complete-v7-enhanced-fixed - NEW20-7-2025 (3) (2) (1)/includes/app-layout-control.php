@@ -9,6 +9,7 @@ if (!defined('ABSPATH')) {
 }
 
 define('LPCO_APP_LAYOUT_CONFIG_OPTION', 'lpco_app_layout_config');
+require_once __DIR__ . '/layout-storage.php';
 
 if (!function_exists('lpco_app_layout_config_defaults')) {
 /**
@@ -51,6 +52,11 @@ if (!function_exists('lpco_app_layout_config_get')) {
  */
 function lpco_app_layout_config_get() {
     $stored = function_exists('get_option') ? get_option(LPCO_APP_LAYOUT_CONFIG_OPTION, array()) : array();
+    return lpco_app_layout_normalize_config($stored);
+}
+}
+
+function lpco_app_layout_normalize_config($stored) {
     if (!is_array($stored)) {
         $stored = array();
     }
@@ -67,15 +73,19 @@ function lpco_app_layout_config_get() {
     $config['updated_at'] = isset($config['updated_at']) ? (function_exists('sanitize_text_field') ? sanitize_text_field($config['updated_at']) : $config['updated_at']) : '';
     return $config;
 }
+
+function lpco_app_layout_storage_get() {
+    $snapshot = lpco_layout_storage_snapshot(LPCO_APP_LAYOUT_CONFIG_OPTION);
+    if (is_wp_error($snapshot)) { return $snapshot; }
+    $config = lpco_app_layout_normalize_config($snapshot['value']);
+    $config['storage_revision'] = $snapshot['revision'];
+    $config['concurrency_protocol'] = 1;
+    return $config;
 }
 
-if (!function_exists('lpco_app_layout_config_save')) {
-/**
- * Save layout config.
- */
-function lpco_app_layout_config_save($input, $sync_scope = null) {
+function lpco_app_layout_build_config($input, $existing) {
     $config = lpco_app_layout_config_defaults();
-    $existing = lpco_app_layout_config_get();
+    $existing = lpco_app_layout_normalize_config($existing);
     $config['categories'] = array_key_exists('categories', $input)
         ? lpco_app_layout_normalize_ids($input['categories'])
         : lpco_app_layout_normalize_ids($existing['categories'] ?? array());
@@ -102,66 +112,73 @@ function lpco_app_layout_config_save($input, $sync_scope = null) {
         : 'auto';
     $config['revision'] = function_exists('wp_generate_uuid4') ? wp_generate_uuid4() : uniqid('layout-', true);
     $config['updated_at'] = function_exists('current_time') ? current_time('c') : date('c');
-    if (function_exists('update_option')) {
-        update_option(LPCO_APP_LAYOUT_CONFIG_OPTION, $config, false);
-    }
-    if (function_exists('lpco_app_layout_sync_term_menu_order')) {
-        if ($sync_scope === null || $sync_scope === 'categories') {
-            lpco_app_layout_sync_term_menu_order('product_cat', $config['categories']);
-        }
-        $brand_taxonomy = function_exists('taxonomy_exists') && taxonomy_exists('product_brand')
-            ? 'product_brand'
-            : 'product_tag';
-        if ($sync_scope === null || $sync_scope === 'brands') {
-            lpco_app_layout_sync_term_menu_order($brand_taxonomy, $config['brands']);
-        }
-    }
-    if (function_exists('lpco_dms_bump_catalog_version')) {
-        lpco_dms_bump_catalog_version('home_layout_updated');
-    }
-    if (function_exists('lpco_dms_clear_catalog_cache')) {
-        lpco_dms_clear_catalog_cache('home_layout_updated', 0);
-    }
     return $config;
 }
-}
 
-if (!function_exists('lpco_app_layout_sync_term_menu_order')) {
-/**
- * Persist app ordering into WooCommerce term menu_order meta.
- */
-function lpco_app_layout_sync_term_menu_order($taxonomy, $ordered_ids) {
-    if (!function_exists('update_term_meta') || !function_exists('get_terms')) {
-        return;
+function lpco_app_layout_config_save($input, $sync_scope = null, $revision = null) {
+    if (!is_array($input)) {
+        return new WP_Error('invalid_layout', 'بيانات الترتيب غير صالحة.', array('status' => 400));
     }
-    if (!is_string($taxonomy) || $taxonomy === '' || !taxonomy_exists($taxonomy)) {
-        return;
-    }
-
-    $ordered_ids = lpco_app_layout_normalize_ids($ordered_ids);
-    $ordered_lookup = array_fill_keys($ordered_ids, true);
-    $position = 0;
-    foreach ($ordered_ids as $term_id) {
-        update_term_meta($term_id, 'menu_order', $position++);
-    }
-
-    $terms = get_terms(array(
-        'taxonomy' => $taxonomy,
-        'hide_empty' => false,
-        'fields' => 'ids',
-    ));
-    if (is_wp_error($terms)) {
-        return;
-    }
-
-    foreach ((array) $terms as $term_id) {
-        $term_id = absint($term_id);
-        if ($term_id <= 0 || isset($ordered_lookup[$term_id])) {
-            continue;
+    $sync = function($config, &$touched) use ($input, $sync_scope) {
+        $taxonomies = array('categories' => 'product_cat', 'brands' =>
+            taxonomy_exists('product_brand') ? 'product_brand' : 'product_tag');
+        foreach ($taxonomies as $scope => $taxonomy) {
+            if (($sync_scope !== null && $sync_scope !== $scope) || !array_key_exists($scope, $input)) { continue; }
+            $ok = lpco_app_layout_sync_term_menu_order($taxonomy, $config[$scope], $touched);
+            if (is_wp_error($ok)) { return $ok; }
         }
-        update_term_meta($term_id, 'menu_order', $position++);
-    }
+        return true;
+    };
+    $result = lpco_layout_storage_save(LPCO_APP_LAYOUT_CONFIG_OPTION, $revision,
+        function($existing) use ($input) { return lpco_app_layout_build_config($input, $existing); }, $sync);
+    if (is_wp_error($result)) { return $result; }
+    $config = $result['value'];
+    $config['storage_revision'] = $result['revision'];
+    $config['concurrency_protocol'] = 1;
+    return $config;
 }
+
+function lpco_app_layout_sync_term_menu_order($taxonomy, $ordered_ids, &$touched) {
+    global $wpdb;
+    if (!taxonomy_exists($taxonomy)) {
+        return new WP_Error('taxonomy_unavailable', 'التصنيف غير متاح.', array('status' => 400));
+    }
+    $all = get_terms(array('taxonomy' => $taxonomy, 'hide_empty' => false, 'fields' => 'ids'));
+    if (is_wp_error($all)) { return $all; }
+    $all = array_map('intval', $all);
+    $ordered_ids = lpco_app_layout_normalize_ids($ordered_ids);
+    if (array_diff($ordered_ids, $all)) {
+        return new WP_Error('invalid_term_ids', 'معرّفات الترتيب غير صالحة.', array('status' => 400));
+    }
+    $ids = array_values(array_merge($ordered_ids, array_diff($all, $ordered_ids)));
+    $expected = array();
+    foreach ($ids as $position => $id) {
+        $touched[] = $id;
+        $expected[$id] = (string) $position;
+        $updated = update_term_meta($id, 'menu_order', $position);
+        if (is_wp_error($updated)) { return $updated; }
+    }
+    foreach (array_chunk($ids, 300) as $chunk) {
+        $placeholders = implode(',', array_fill(0, count($chunk), '%d'));
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT term_id, meta_value FROM {$wpdb->termmeta} WHERE meta_key = 'menu_order' AND term_id IN ($placeholders)", $chunk
+        ), ARRAY_A);
+        if ($wpdb->last_error) {
+            return new WP_Error('term_write_failed', 'تعذر تأكيد ترتيب التصنيفات.', array('status' => 503));
+        }
+        $seen = array();
+        foreach ($rows as $row) {
+            $id = (int) $row['term_id'];
+            if ((string) $row['meta_value'] !== $expected[$id]) {
+                return new WP_Error('term_write_failed', 'تعذر تأكيد ترتيب التصنيفات.', array('status' => 503));
+            }
+            $seen[$id] = true;
+        }
+        if (count($seen) !== count($chunk)) {
+            return new WP_Error('term_write_failed', 'تعذر تأكيد ترتيب التصنيفات.', array('status' => 503));
+        }
+    }
+    return true;
 }
 
 if (!function_exists('lpco_app_layout_hidden_key_for_taxonomy')) {
@@ -453,12 +470,13 @@ function lpco_app_layout_render_admin() {
             return array_values(array_filter(array_map(function_exists('absint') ? 'absint' : 'intval', $parts)));
         };
 
-        lpco_app_layout_config_save(array(
+        $saved_result = lpco_app_layout_config_save(array(
             'categories' => $parse_list($categories_raw),
             'brands' => $parse_list($brands_raw),
             'featured_products' => $parse_list($featured_raw)
-        ));
-        $saved = true;
+        ), null, isset($_POST['storage_revision']) ? sanitize_text_field(wp_unslash($_POST['storage_revision'])) : null);
+        $saved = !is_wp_error($saved_result);
+        if (is_wp_error($saved_result)) { echo '<div class="notice notice-error"><p>' . esc_html($saved_result->get_error_message()) . '</p></div>'; }
     }
 
     $config = lpco_app_layout_config_get();
@@ -515,6 +533,8 @@ function lpco_app_layout_render_admin() {
 
         <form method="post">
             <?php if (function_exists('wp_nonce_field')) wp_nonce_field('lpco_app_layout_save', 'lpco_app_layout_nonce'); ?>
+            <?php $storage = lpco_app_layout_storage_get(); ?>
+            <input type="hidden" name="storage_revision" value="<?php echo esc_attr(is_wp_error($storage) ? '' : $storage['storage_revision']); ?>">
 
             <div id="lpco-tab-categories" class="lpco-tab-panel">
                 <div class="lpco-card">

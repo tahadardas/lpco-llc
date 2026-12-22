@@ -1,10 +1,14 @@
 <?php
 /**
- * App Orders admin page + PDF invoice generation (HTTP download + REST token)
+ * App Orders admin page and authenticated PDF invoice downloads.
  */
 
 if (!defined('ABSPATH')) {
     exit;
+}
+
+if (defined('WP_CLI') && WP_CLI) {
+    require_once __DIR__ . '/invoice-migration-cli.php';
 }
 
 // Always show item meta in WooCommerce emails (color/unit, etc.)
@@ -24,45 +28,10 @@ function dms_invoice_supported_email_ids() {
 }
 
 function dms_invoice_resolve_attachment_path($order, $force = false) {
-    if (!$order instanceof WC_Order) {
-        $order = wc_get_order($order);
-    }
-
-    if (!$order) {
-        return new WP_Error('order_not_found', 'الطلب غير موجود.', array('status' => 404));
-    }
-
-    $stored_path = $order->get_meta('dms_invoice_pdf', true);
-    if (
-        !$force &&
-        is_string($stored_path) &&
-        $stored_path !== '' &&
-        file_exists($stored_path) &&
-        is_readable($stored_path) &&
-        filesize($stored_path) > 0
-    ) {
-        return $stored_path;
-    }
-
-    $pdf_result = dms_invoice_generate_pdf($order->get_id(), $force);
-    if (is_wp_error($pdf_result)) {
-        return $pdf_result;
-    }
-
-    $pdf_path = isset($pdf_result['path']) ? (string) $pdf_result['path'] : '';
-    if (
-        $pdf_path === '' ||
-        !file_exists($pdf_path) ||
-        !is_readable($pdf_path) ||
-        filesize($pdf_path) <= 0
-    ) {
-        return new WP_Error(
-            'invoice_pdf_missing',
-            'تعذر تجهيز ملف PDF صالح لإرفاقه مع البريد.'
-        );
-    }
-
-    return $pdf_path;
+    if (!$order instanceof WC_Order) { $order = wc_get_order($order); }
+    if (!$order) { return new WP_Error('order_not_found', 'الطلب غير موجود.', array('status' => 404)); }
+    $pdf = dms_invoice_generate_pdf($order->get_id(), $force);
+    return is_wp_error($pdf) ? $pdf : $pdf['path'];
 }
 
 add_filter('woocommerce_email_attachments', function ($attachments, $email_id, $order, $email) {
@@ -136,32 +105,38 @@ function dms_invoice_current_user_can_manage() {
 }
 }
 
-function dms_invoice_permission(WP_REST_Request $request) {
-    $order_id = intval($request->get_param('order_id'));
-    if ($order_id <= 0) {
-        return new WP_Error('invalid_order_id', 'رقم الطلب غير صالح', array('status' => 400));
-    }
-
-    $order = wc_get_order($order_id);
-    if (!$order) {
-        return new WP_Error('order_not_found', 'الطلب غير موجود', array('status' => 404));
-    }
-
-    $token = sanitize_text_field($request->get_param('token'));
-    if ($token !== '' && function_exists('dms_invoice_validate_token')) {
-        if (dms_invoice_validate_token($order, $token)) {
-            return true;
+function dms_invoice_authorized($order) {
+    $uid = get_current_user_id();
+    if (!$uid || !$order) { return false; }
+    if ((int) $order->get_customer_id() === $uid) { return true; }
+    if (!dms_invoice_current_user_can_manage()) { return false; }
+    // A full invoice may contain items from several warehouses.
+    if (function_exists('dms_admin_allowed_warehouses_for_current_user')) {
+        $allowed = dms_admin_allowed_warehouses_for_current_user();
+        if ($allowed) {
+            if (!function_exists('dms_ecom_get_order_warehouse_payload')) { return false; }
+            $warehouse = dms_ecom_get_order_warehouse_payload($order);
+            $codes = array_values(array_filter((array) ($warehouse['codes'] ?? array()), 'strlen'));
+            if (!$codes || array_diff($codes, $allowed)) { return false; }
         }
     }
+    return !function_exists('dms_admin_order_matches_warehouse') || dms_admin_order_matches_warehouse($order, '');
+}
 
-    $current_user = get_current_user_id();
-    $is_owner = $current_user && intval($order->get_customer_id()) === $current_user;
-    $has_cap = function_exists('dms_invoice_current_user_can_manage') ? dms_invoice_current_user_can_manage() : current_user_can('manage_woocommerce');
-    if ($is_owner || $has_cap) {
-        return true;
+function dms_invoice_permission(WP_REST_Request $request) {
+    if ($request->get_header('authorization') && function_exists('dms_validate_jwt_request')) {
+        $auth = dms_validate_jwt_request($request);
+        if (is_wp_error($auth)) { return $auth; }
     }
-
-    return new WP_Error('forbidden', 'غير مسموح بتحميل الفاتورة', array('status' => 403));
+    if (!get_current_user_id()) {
+        return new WP_Error('authentication_required', 'سجل الدخول لعرض الفاتورة.', array('status' => 401));
+    }
+    $id = absint($request->get_param('order_id'));
+    $order = $id ? wc_get_order($id) : false;
+    if (!$order || !dms_invoice_authorized($order)) {
+        return new WP_Error('forbidden', 'غير مسموح بتحميل الفاتورة.', array('status' => 403));
+    }
+    return true;
 }
 
 add_action('rest_api_init', function () {
@@ -185,14 +160,45 @@ add_action('rest_api_init', function () {
 /**
  * Directories
  */
-function dms_invoice_upload_dir() {
-    $uploads = wp_upload_dir();
-    return trailingslashit($uploads['basedir']) . 'dms-invoices';
+// This directory must be provisioned outside the web root by the operator.
+// Never fall back to uploads, even when the private directory is unavailable.
+function dms_invoice_private_dir() {
+    if (!defined('LPCO_PRIVATE_INVOICE_DIR') || !is_string(LPCO_PRIVATE_INVOICE_DIR)) {
+        return new WP_Error('invoice_storage_unconfigured', 'لم يُضبط تخزين الفواتير الخاص.', array('status' => 503));
+    }
+    $dir = realpath(LPCO_PRIVATE_INVOICE_DIR);
+    if (!$dir || !is_dir($dir) || !is_writable($dir)) {
+        return new WP_Error('invoice_storage_unavailable', 'تخزين الفواتير الخاص غير متاح.', array('status' => 503));
+    }
+    $roots = array(ABSPATH);
+    if (defined('WP_CONTENT_DIR')) { $roots[] = WP_CONTENT_DIR; }
+    if (!empty($_SERVER['DOCUMENT_ROOT'])) { $roots[] = $_SERVER['DOCUMENT_ROOT']; }
+    elseif (PHP_SAPI !== 'cli' && PHP_SAPI !== 'phpdbg') {
+        return new WP_Error('invoice_storage_unverified', 'تعذر التحقق من موقع تخزين الفواتير.', array('status' => 503));
+    }
+    $normalize = static function($path) {
+        $path = rtrim(str_replace('\\', '/', $path), '/');
+        return DIRECTORY_SEPARATOR === '\\' ? strtolower($path) : $path;
+    };
+    $candidate = $normalize($dir);
+    if ($candidate === '') { return new WP_Error('invoice_storage_unsafe', 'مسار التخزين غير آمن.', array('status' => 503)); }
+    foreach ($roots as $root) {
+        $real = realpath($root);
+        if ($real === false) { continue; }
+        $base = $normalize($real);
+        if ($base === '' || $candidate === $base || strpos($candidate . '/', $base . '/') === 0) {
+            return new WP_Error('invoice_storage_unsafe', 'يجب وضع الفواتير خارج مجلد الموقع العام.', array('status' => 503));
+        }
+    }
+    return $dir;
 }
 
-function dms_invoice_upload_url() {
-    $uploads = wp_upload_dir();
-    return trailingslashit($uploads['baseurl']) . 'dms-invoices';
+function dms_invoice_private_path($order_id) {
+    $dir = dms_invoice_private_dir();
+    if (is_wp_error($dir)) { return $dir; }
+    $path = $dir . DIRECTORY_SEPARATOR . 'invoice-' . absint($order_id) . '.pdf';
+    if (is_link($path)) { return new WP_Error('invoice_storage_unsafe', 'مسار التخزين غير آمن.', array('status' => 503)); }
+    return $path;
 }
 
 function dms_invoice_recursive_delete($path) {
@@ -848,7 +854,7 @@ function dms_invoice_build_html($order) {
 }
 
 /**
- * Generate PDF to uploads folder
+ * Generate a PDF in private storage.
  */
 function dms_invoice_generate_pdf($order_id, $force = false) {
     if (function_exists('dms_ecom_log')) {
@@ -860,29 +866,10 @@ function dms_invoice_generate_pdf($order_id, $force = false) {
         return new WP_Error('order_not_found', 'الطلب غير موجود.', array('status' => 404));
     }
 
-    $upload_dir = dms_invoice_upload_dir();
-    $mkdir_res = wp_mkdir_p($upload_dir);
-    if (!$mkdir_res) {
-        if (function_exists('dms_ecom_log')) {
-            dms_ecom_log('Failed to create/verify upload directory: ' . $upload_dir, 'error');
-        }
-    }
-    
-    $pdf_path = trailingslashit($upload_dir) . 'invoice-' . $order->get_id() . '.pdf';
-
-    if (
-        !$force &&
-        file_exists($pdf_path) &&
-        is_readable($pdf_path) &&
-        filesize($pdf_path) > 0
-    ) {
-        if (function_exists('dms_ecom_log')) {
-            dms_ecom_log('PDF already exists: ' . $pdf_path);
-        }
-        return array(
-            'path' => $pdf_path,
-            'url' => trailingslashit(dms_invoice_upload_url()) . basename($pdf_path)
-        );
+    $pdf_path = dms_invoice_private_path($order->get_id());
+    if (is_wp_error($pdf_path)) { return $pdf_path; }
+    if (!$force && is_file($pdf_path) && is_readable($pdf_path) && filesize($pdf_path) > 0) {
+        return array('path' => $pdf_path, 'url' => dms_invoice_get_download_url($order->get_id()));
     }
 
     $dompdf_ready = dms_invoice_prepare_dompdf();
@@ -913,9 +900,14 @@ function dms_invoice_generate_pdf($order_id, $force = false) {
             throw new Exception('Dompdf output is empty.');
         }
 
-        $write_res = file_put_contents($pdf_path, $output);
-        if ($write_res === false) {
-             throw new Exception('Failed to write PDF to disk at ' . $pdf_path);
+        $tmp = tempnam(dirname($pdf_path), '.lpco-');
+        if ($tmp === false) { throw new Exception('Cannot create private invoice file.'); }
+        try {
+            if (file_put_contents($tmp, $output, LOCK_EX) !== strlen($output) || !chmod($tmp, 0600) || !rename($tmp, $pdf_path)) {
+                throw new Exception('Cannot write private invoice file.');
+            }
+        } finally {
+            if (is_file($tmp)) { unlink($tmp); }
         }
         clearstatcache(true, $pdf_path);
         if (!file_exists($pdf_path) || filesize($pdf_path) <= 0) {
@@ -926,9 +918,7 @@ function dms_invoice_generate_pdf($order_id, $force = false) {
             dms_ecom_log('PDF successfully written to ' . $pdf_path);
         }
 
-        $url = trailingslashit(dms_invoice_upload_url()) . basename($pdf_path);
-        $order->update_meta_data('dms_invoice_pdf', $pdf_path);
-        $order->save_meta_data();
+        $url = dms_invoice_get_download_url($order->get_id());
 
         return array('path' => $pdf_path, 'url' => $url);
     } catch (Throwable $e) {
@@ -963,49 +953,39 @@ function dms_invoice_validate_token($order, $token) {
     return true;
 }
 
-function dms_invoice_get_download_url($order_id, $token) {
-    $base = rest_url('dms/v1/orders/invoice');
-    return add_query_arg(array(
-        'order_id' => $order_id,
-        'token' => $token
-    ), $base);
+// WordPress normally JSON-encodes REST responses. Serve authorized PDFs as bytes.
+add_filter('rest_pre_serve_request', static function($served, $result, $request) {
+    if (!$served && $request->get_route() === '/dms/v1/orders/invoice' &&
+        $result instanceof WP_REST_Response && $result->get_status() === 200 &&
+        is_string($result->get_data())) {
+        if ($request->get_method() !== 'HEAD') { echo $result->get_data(); }
+        return true;
+    }
+    return $served;
+}, 10, 3);
+
+function dms_invoice_get_download_url($order_id, $token = '') {
+    // The URL is an identifier only. Authentication is required on every request.
+    return add_query_arg(array('order_id' => absint($order_id)), rest_url('dms/v1/orders/invoice'));
 }
 
-/**
- * REST download
- */
-function dms_invoice_rest_download(WP_REST_Request $request) {
-    $order_id = intval($request->get_param('order_id'));
-    $token = sanitize_text_field($request->get_param('token'));
+function dms_ecom_safe_invoice_url($order_id, $ttl = 0) {
     $order = wc_get_order($order_id);
+    return $order && dms_invoice_authorized($order) ? dms_invoice_get_download_url($order_id) : '';
+}
 
-    if (!$order) {
-        return new WP_Error('order_not_found', 'الطلب غير موجود', array('status' => 404));
-    }
-
-    $current_user = get_current_user_id();
-    $is_owner = $current_user && intval($order->get_customer_id()) === $current_user;
-    $has_cap = function_exists('dms_invoice_current_user_can_manage') ? dms_invoice_current_user_can_manage() : current_user_can('manage_woocommerce');
-
-    $token_valid = dms_invoice_validate_token($order, $token);
-    if (!$token_valid && !$is_owner && !$has_cap) {
-        return new WP_Error('forbidden', 'غير مسموح بتحميل الفاتورة', array('status' => 403));
-    }
-
-    $pdf = dms_invoice_generate_pdf($order_id);
-    if (is_wp_error($pdf)) {
-        return $pdf;
-    }
-
-    $file = $pdf['path'];
-    if (!file_exists($file)) {
-        return new WP_Error('not_found', 'تعذر العثور على الفاتورة', array('status' => 404));
-    }
-
-    $response = new WP_REST_Response(file_get_contents($file));
-    $response->set_status(200);
+function dms_invoice_rest_download(WP_REST_Request $request) {
+    $permission = dms_invoice_permission($request);
+    if (is_wp_error($permission)) { return $permission; }
+    $id = absint($request->get_param('order_id'));
+    $pdf = dms_invoice_generate_pdf($id);
+    if (is_wp_error($pdf)) { return $pdf; }
+    $bytes = file_get_contents($pdf['path']);
+    if ($bytes === false) { return new WP_Error('invoice_read_failed', 'تعذر قراءة الفاتورة.', array('status' => 503)); }
+    $response = new WP_REST_Response($bytes, 200);
     $response->header('Content-Type', 'application/pdf');
-    $response->header('Content-Disposition', 'attachment; filename="invoice-' . $order->get_order_number() . '.pdf"');
+    $response->header('Content-Disposition', 'attachment; filename="invoice-' . $id . '.pdf"');
+    $response->header('Cache-Control', 'private, no-store, max-age=0');
     return $response;
 }
 
@@ -1082,7 +1062,8 @@ function dms_invoice_admin_download_handler() {
         return;
     }
     $order_id = absint($_GET['dms_download_invoice']);
-    if (!(function_exists('dms_invoice_current_user_can_manage') ? dms_invoice_current_user_can_manage() : current_user_can('manage_woocommerce'))) {
+    $order = wc_get_order($order_id);
+    if (!$order || !dms_invoice_current_user_can_manage() || !dms_invoice_authorized($order)) {
         wp_die(__('Unauthorized', 'dms'));
     }
     check_admin_referer('dms_download_invoice_' . $order_id);

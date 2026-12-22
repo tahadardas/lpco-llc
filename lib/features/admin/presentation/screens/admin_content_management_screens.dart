@@ -1166,8 +1166,8 @@ class _AdminOrderingScreenState extends State<AdminOrderingScreen> {
     try {
       await _repository.updateOrderingConfig(config);
       final persisted = await _repository.fetchOrderingConfig();
-      final expected = jsonEncode(config.toJson());
-      final actual = jsonEncode(persisted.toJson());
+      final expected = jsonEncode(config.toJson()..remove('storage_revision'));
+      final actual = jsonEncode(persisted.toJson()..remove('storage_revision'));
       if (expected != actual) {
         throw const FormatException(
           'Home layout persistence verification failed',
@@ -1626,7 +1626,7 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
     setState(() => _saving = true);
     var serverConfirmed = false;
     try {
-      await _repository.updateHomeBrandOrder(expected, currentConfig: config);
+      final refreshedConfig = await _repository.updateHomeBrandOrder(expected, currentConfig: config);
       serverConfirmed = true;
 
       if (widget.onOrderPersisted != null) {
@@ -1650,7 +1650,7 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
 
       if (!mounted) return;
       setState(() {
-        _current = config.copyWith(
+        _current = refreshedConfig.copyWith(
           brands: expected,
           availableBrands: _catalogBrands,
         );
@@ -2120,7 +2120,7 @@ class _AdminBrandCategoryLayoutScreenState
     setState(() => _saving = true);
     try {
       final saved = await _repository.updateBrandCategoryLayout(current);
-      final refreshed = await _repository.fetchBrandCategoryLayout();
+      final refreshed = saved;
       if (!mounted) return;
       setState(() {
         _current = refreshed.copyWith(
@@ -2160,7 +2160,11 @@ class _AdminBrandCategoryLayoutScreenState
     setState(() => _savingHomeOrder = true);
     var serverConfirmed = false;
     try {
-      await _repository.updateHomeCategoryOrder(expectedOrder);
+      final current = _current;
+      if (current == null) throw const FormatException('Ordering is not loaded');
+      await _repository.updateHomeCategoryOrder(expectedOrder,
+          storageRevision: current.homeOrderingRevision,
+          supportsConcurrency: current.supportsConcurrency);
       final refreshed = await _repository.fetchBrandCategoryLayout();
       final persistedCategories = [...refreshed.availableCategories]
         ..sort((a, b) {

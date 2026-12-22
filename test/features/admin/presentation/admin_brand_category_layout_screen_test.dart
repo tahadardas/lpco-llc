@@ -17,7 +17,10 @@ class _FakeBrandCategoryRepository extends AdminRepository {
   List<int> savedOrder;
 
   @override
-  Future<void> updateHomeCategoryOrder(List<int> categoryIds) async {
+  Future<void> updateHomeCategoryOrder(List<int> categoryIds, {
+    String storageRevision = '',
+    bool supportsConcurrency = false,
+  }) async {
     orderingSaveCount++;
     savedOrder = List<int>.from(categoryIds);
   }
@@ -27,6 +30,8 @@ class _FakeBrandCategoryRepository extends AdminRepository {
     const names = <int, String>{1: 'الأقلام', 2: 'الدفاتر', 3: 'الحقائب'};
     const slugs = <int, String>{1: 'pens', 2: 'books', 3: 'bags'};
     return AdminBrandCategoryLayoutModel(
+      homeOrderingRevision: 'test-revision',
+      supportsConcurrency: true,
       layout: const <String, AdminBrandCategoryLayoutEntry>{},
       availableBrands: itemCount == 3
           ? const <AdminTermModel>[
