@@ -1287,7 +1287,8 @@ class ProductRepository {
       required bool skipAuth,
     }) async {
       final brands = <BrandModel>[];
-      for (var page = 1; page <= 20; page += 1) {
+      final seen = <int>{};
+      for (var page = 1; ; page++) {
         final response = await _dioClient.dio.get(
           endpoint,
           queryParameters: <String, dynamic>{
@@ -1301,7 +1302,7 @@ class ProductRepository {
             skipAuth: skipAuth,
             cachePolicy: forceRefresh
                 ? CachePolicy.refreshForceCache
-                : CachePolicy.request,
+                : CachePolicy.refresh,
           ),
         );
         final payload = response.data;
@@ -1325,16 +1326,22 @@ class ProductRepository {
           }
         }
 
+        // Stop if an older endpoint ignores pagination, even for hidden terms.
+        final before = seen.length;
         final pageBrands = list
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
+            .where((entry) {
+              final id = _intFrom(entry['id']);
+              return id != null && id > 0 && seen.add(id);
+            })
             .where((entry) => !_isCategoryHidden(entry))
             .map(BrandModel.fromJson)
             .where((brand) => brand.name.isNotEmpty)
             .toList(growable: false);
         brands.addAll(pageBrands);
 
-        if (list.length < AppConfig.brandsPerPage) {
+        if (seen.length == before || list.length < AppConfig.brandsPerPage) {
           break;
         }
       }
@@ -1469,7 +1476,8 @@ class ProductRepository {
           categories: categories,
         );
       }
-      if (brands.isNotEmpty) {
+      // A capped bootstrap preview must not truncate the full offline directory.
+      if (brands.isNotEmpty && brands.length < 30) {
         await _catalogLocalStore.cacheBrands(scope: scope, brands: brands);
       }
 

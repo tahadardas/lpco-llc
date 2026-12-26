@@ -781,6 +781,14 @@ class ProductCubit extends Cubit<ProductState> {
     _debounce = Timer(const Duration(milliseconds: 500), () => initialize());
   }
 
+  Future<void> refreshBrands() async {
+    final scope = state.userScope;
+    final guest = state.isGuest;
+    final brands = await _repository.getBrands(guest: guest, forceRefresh: true);
+    if (isClosed || scope != state.userScope || guest != state.isGuest) return;
+    emit(state.copyWith(brands: brands));
+  }
+
   Future<void> refresh({bool forceRemote = true}) async {
     if (kDebugMode) {
       debugPrint('[PRODUCT_CUBIT] refresh forceRemote=$forceRemote');

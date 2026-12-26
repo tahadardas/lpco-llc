@@ -538,6 +538,14 @@ class AdminRepository {
     );
   }
 
+  Options _orderingOptions(String? scope) {
+    final options = _adminOptions();
+    if (scope != 'brands') return options;
+    // On web the connection timer also covers waiting for the first byte.
+    const timeout = Duration(seconds: 20);
+    return options.copyWith(connectTimeout: timeout, receiveTimeout: timeout);
+  }
+
   Future<AdminOrderingConfigModel> _fetchOrderingConfig({
     Map<String, dynamic>? queryParameters,
   }) async {
@@ -547,7 +555,7 @@ class AdminRepository {
       final response = await _dio.get(
         endpoint,
         queryParameters: queryParameters,
-        options: _adminOptions(),
+        options: _orderingOptions(queryParameters?['scope'] as String?),
       );
       if (kDebugMode) {
         debugPrint('[ADMIN_ORDERING] scope=${queryParameters?['scope'] ?? 'full'} status=${response.statusCode} ms=${timer.elapsedMilliseconds}');
@@ -597,7 +605,7 @@ class AdminRepository {
     final response = await _dio.post(
       '/dms/v1/admin/term-ordering',
       data: <String, dynamic>{'scope': scope, 'ids': expected, 'storage_revision': revision},
-      options: _adminOptions(),
+      options: _orderingOptions(scope),
     );
     final data = _actionData(_map(response.data, endpoint: '/dms/v1/admin/term-ordering'));
     final ordering = data['ordering'];

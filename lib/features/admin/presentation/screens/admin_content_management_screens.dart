@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:lpco_llc/core/network/api_contract.dart';
+import 'package:lpco_llc/core/navigation/app_back_navigation.dart';
+import 'package:lpco_llc/core/widgets/brand_app_bar.dart';
 import 'package:lpco_llc/core/widgets/app_network_image.dart';
 import 'package:lpco_llc/features/admin/data/models/admin_models.dart';
 import 'package:lpco_llc/features/admin/data/repositories/admin_repository.dart';
@@ -1436,7 +1438,7 @@ class AdminBrandOrderingScreen extends StatefulWidget {
     this.productRepository,
     this.onOrderPersisted,
     this.initialBrands = const <AdminTermModel>[],
-    this.configLoadTimeout = const Duration(seconds: 12),
+    this.configLoadTimeout = const Duration(seconds: 22),
   });
 
   final AdminRepository? repository;
@@ -1459,6 +1461,34 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
   List<AdminTermModel> _catalogBrands = <AdminTermModel>[];
   List<int> _orderedIds = <int>[];
   bool _saving = false;
+  List<int> _savedIds = const [];
+  bool get _dirty => _current != null && !listEquals(_orderedIds, _savedIds);
+  bool get _editable => !_saving && _current != null;
+
+  Future<void> _leave() async {
+    if (_saving) return;
+    if (_dirty) {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('تعديلات غير محفوظة'),
+          content: const Text('هل تريد مغادرة الصفحة وتجاهل الترتيب الجديد؟'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('متابعة التعديل'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('تجاهل التعديلات'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || discard != true) return;
+    }
+    await AppBackNavigation.popOrGo(context, fallbackLocation: '/admin');
+  }
 
   @override
   void initState() {
@@ -1467,10 +1497,45 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
     _catalogBrands = List<AdminTermModel>.from(widget.initialBrands);
     _orderedIds = _catalogBrands.map((brand) => brand.id).toList();
     _future = _load();
+    if (_catalogBrands.isEmpty &&
+        (widget.repository == null || widget.productRepository != null)) {
+      _showCachedBrands();
+    }
+  }
+
+  Future<void> _showCachedBrands() async {
+    try {
+      final brands = widget.productRepository == null
+          ? context.read<ProductCubit>().state.brands
+          : await widget.productRepository!.getCachedBrands();
+      final cached = brands.isNotEmpty
+          ? brands
+          : await (widget.productRepository ?? ProductRepository())
+                .getCachedBrands();
+      if (!mounted || _current != null || cached.isEmpty) return;
+      final terms = <int, AdminTermModel>{
+        for (final brand in cached)
+          if (brand.id > 0)
+            brand.id: AdminTermModel(
+              id: brand.id,
+              name: brand.name,
+              slug: brand.slug,
+              imageUrl: brand.imageUrl,
+            ),
+      };
+      setState(() {
+        _catalogBrands = terms.values.toList();
+        _orderedIds = terms.keys.toList();
+      });
+    } catch (_) {
+      // The admin request remains authoritative if local storage is unavailable.
+    }
   }
 
   void _retryLoading() {
-    setState(() => _future = _load());
+    setState(() {
+      _future = _load();
+    });
   }
 
   @override
@@ -1483,40 +1548,20 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
     final config = await _repository.fetchBrandOrderingConfig().timeout(
       widget.configLoadTimeout,
     );
-    final mergedBrands = _mergeBrands(
-      catalog: _catalogBrands,
-      admin: config.availableBrands,
-    );
-    _current = config;
-    _catalogBrands = mergedBrands;
-    _orderedIds = _normalizedOrder(config, mergedBrands);
+    if (!mounted) return config;
+    _applyConfig(config);
     return config;
   }
 
-  List<AdminTermModel> _mergeBrands({
-    required List<AdminTermModel> catalog,
-    required List<AdminTermModel> admin,
-  }) {
-    final merged = <int, AdminTermModel>{
-      for (final brand in catalog) brand.id: brand,
+  void _applyConfig(AdminOrderingConfigModel config) {
+    final brands = <int, AdminTermModel>{
+      for (final brand in config.availableBrands)
+        if (brand.id > 0) brand.id: brand,
     };
-    for (final brand in admin) {
-      final existing = merged[brand.id];
-      merged[brand.id] = existing == null
-          ? brand
-          : AdminTermModel(
-              id: existing.id,
-              name: existing.name.isEmpty ? brand.name : existing.name,
-              slug: existing.slug.isEmpty ? brand.slug : existing.slug,
-              imageUrl: existing.imageUrl.isEmpty
-                  ? brand.imageUrl
-                  : existing.imageUrl,
-              menuOrder: brand.menuOrder,
-              showInApp: brand.showInApp,
-              hidden: brand.hidden,
-            );
-    }
-    return merged.values.toList(growable: false);
+    _current = config;
+    _catalogBrands = brands.values.toList(growable: false);
+    _savedIds = _normalizedOrder(config, _catalogBrands);
+    _orderedIds = _savedIds;
   }
 
   List<int> _normalizedOrder(
@@ -1524,10 +1569,7 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
     List<AdminTermModel> availableBrands,
   ) {
     final availableIds = availableBrands.map((item) => item.id).toSet();
-    final ordered = config.brands
-        .where(availableIds.contains)
-        .toSet()
-        .toList(growable: true);
+    final ordered = config.brands.where(availableIds.contains).toSet();
     final missing =
         availableBrands
             .where((item) => !ordered.contains(item.id))
@@ -1538,8 +1580,7 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
             }
             return a.name.compareTo(b.name);
           });
-    ordered.addAll(missing.map((item) => item.id));
-    return ordered;
+    return [...ordered, ...missing.map((item) => item.id)];
   }
 
   List<AdminTermModel> _orderedBrands(List<AdminTermModel> brands) {
@@ -1566,6 +1607,7 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
   }
 
   void _moveBy(int brandId, int delta) {
+    if (!_editable) return;
     final oldIndex = _orderedIds.indexOf(brandId);
     final target = oldIndex + delta;
     if (oldIndex < 0 || target < 0 || target >= _orderedIds.length) return;
@@ -1577,6 +1619,7 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
 
   void _moveToPosition(int brandId, int position) {
     if (position < 1 || position > _orderedIds.length) return;
+    if (!_editable) return;
     final oldIndex = _orderedIds.indexOf(brandId);
     if (oldIndex < 0 || oldIndex == position - 1) return;
     final next = List<int>.from(_orderedIds);
@@ -1590,6 +1633,7 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
     int oldIndex,
     int newIndex,
   ) {
+    if (!_editable || oldIndex == newIndex) return;
     final visibleIds = visible.map((item) => item.id).toList(growable: true);
     final id = visibleIds.removeAt(oldIndex);
     visibleIds.insert(newIndex, id);
@@ -1623,16 +1667,22 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
     final productCubit = widget.onOrderPersisted == null
         ? context.read<ProductCubit>()
         : null;
+    FocusScope.of(context).unfocus();
     setState(() => _saving = true);
     var serverConfirmed = false;
     try {
-      final refreshedConfig = await _repository.updateHomeBrandOrder(expected, currentConfig: config);
+      final refreshedConfig = await _repository.updateHomeBrandOrder(
+        expected,
+        currentConfig: config,
+      );
       serverConfirmed = true;
+      if (!mounted) return;
+      setState(() => _applyConfig(refreshedConfig));
 
       if (widget.onOrderPersisted != null) {
         await widget.onOrderPersisted!();
       } else {
-        await productCubit!.refresh(forceRemote: true);
+        await productCubit!.refreshBrands().timeout(widget.configLoadTimeout);
         final actualIds = productCubit.state.brands
             .map((brand) => brand.id)
             .where((id) => id > 0)
@@ -1649,13 +1699,6 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
       }
 
       if (!mounted) return;
-      setState(() {
-        _current = refreshedConfig.copyWith(
-          brands: expected,
-          availableBrands: _catalogBrands,
-        );
-        _orderedIds = expected;
-      });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('تم حفظ ترتيب العلامات وتحديثه لجميع الأعضاء.'),
@@ -1663,14 +1706,74 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
       );
     } catch (error) {
       if (!mounted) return;
+      if (!serverConfirmed &&
+          error is DioException &&
+          error.response?.statusCode == 409) {
+        await _resolveConflict();
+        return;
+      }
       final message = serverConfirmed
           ? 'تم الحفظ على الخادم، لكن تعذر التحقق من تحديث واجهة التطبيق الآن.'
-          : _orderingErrorMessage(error, 'تعذر حفظ ترتيب العلامات التجارية حالياً.');
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
+          : _orderingErrorMessage(
+              error,
+              'تعذر حفظ ترتيب العلامات التجارية حالياً.',
+            );
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(12, 0, 12, 76),
+          content: Text(message),
+        ),
+      );
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _resolveConflict() async {
+    try {
+      final fresh = await _repository.fetchBrandOrderingConfig().timeout(
+        widget.configLoadTimeout,
+      );
+      if (!mounted) return;
+      final keep = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('تغيّر الترتيب على الخادم'),
+          content: const Text(
+            'حمّل ترتيب الخادم أو احتفظ بتعديلاتك وراجعها قبل الحفظ مجدداً.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('تحميل ترتيب الخادم'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('الاحتفاظ بتعديلاتي'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || keep == null) return;
+      setState(() {
+        final draft = _orderedIds;
+        _applyConfig(fresh);
+        if (keep) {
+          final remaining = _savedIds.toSet();
+          _orderedIds = [...draft.where(remaining.remove), ...remaining];
+        }
+      });
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'تعذر جلب الترتيب الأحدث. ما زالت تعديلاتك محفوظة هنا.',
+            ),
+          ),
+        );
+      }
     }
   }
 
@@ -1745,209 +1848,335 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return AdminModuleScaffold(
-      title: 'ترتيب العلامات التجارية',
-      body: FutureBuilder<AdminOrderingConfigModel>(
-        future: _future,
-        builder: (context, snapshot) {
-          final brands = _catalogBrands.isNotEmpty
-              ? _catalogBrands
-              : (snapshot.data?.availableBrands ?? const <AdminTermModel>[]);
-          final waiting = snapshot.connectionState == ConnectionState.waiting;
-          if (brands.isEmpty && waiting) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          if (brands.isEmpty && snapshot.hasError) {
-            return AdminScreenError(
-              message:
-                  'تعذر تحميل العلامات التجارية وإعدادات الترتيب. تحقق من الاتصال وصلاحية حساب الإدارة ثم أعد المحاولة.',
-              onRetry: _retryLoading,
-            );
-          }
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _leave();
+      },
+      child: Scaffold(
+        appBar: BrandAppBar(
+          title: 'ترتيب العلامات التجارية',
+          showBack: true,
+          onBack: _leave,
+        ),
+        body: FutureBuilder<AdminOrderingConfigModel>(
+          future: _future,
+          builder: (context, snapshot) {
+            final brands = _catalogBrands.isNotEmpty
+                ? _catalogBrands
+                : (snapshot.data?.availableBrands ?? const <AdminTermModel>[]);
+            final waiting = snapshot.connectionState == ConnectionState.waiting;
+            if (brands.isEmpty && waiting) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (brands.isEmpty && snapshot.hasError) {
+              return AdminScreenError(
+                message:
+                    'تعذر تحميل العلامات التجارية وإعدادات الترتيب. تحقق من الاتصال وصلاحية حساب الإدارة ثم أعد المحاولة.',
+                onRetry: _retryLoading,
+              );
+            }
 
-          if (brands.isEmpty) {
-            return const AdminScreenEmpty(
-              label: 'لا توجد علامات تجارية قابلة للترتيب.',
-            );
-          }
-          final visible = _visibleBrands(brands);
+            if (brands.isEmpty) {
+              return const AdminScreenEmpty(
+                label: 'لا توجد علامات تجارية قابلة للترتيب.',
+              );
+            }
+            final visible = _visibleBrands(brands);
 
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 92, 16, 24),
-            children: <Widget>[
-              const AdminSectionCard(
-                child: Text(
-                  'رتّب العلامات بالرقم أو الأسهم أو السحب. يظهر الترتيب نفسه في «تسوق حسب العلامة» وصفحة العلامات لجميع الأعضاء بعد الحفظ والمزامنة.',
-                  style: TextStyle(fontWeight: FontWeight.w800, height: 1.5),
-                ),
-              ),
-              const SizedBox(height: 12),
-              if (waiting) ...<Widget>[
-                const AdminSectionCard(
-                  child: Row(
-                    children: <Widget>[
-                      SizedBox.square(
-                        dimension: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'ظهرت العلامات من الكاش، وجارٍ تحميل صلاحيات الحفظ في الخلفية...',
-                          style: TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ] else if (snapshot.hasError && _current == null) ...<Widget>[
-                AdminSectionCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      const Text(
-                        'تم عرض العلامات من الكاش، لكن تعذر تحميل صلاحيات الحفظ من حساب الإدارة.',
-                        style: TextStyle(
-                          color: Color(0xFFD31225),
-                          fontWeight: FontWeight.w800,
-                          height: 1.5,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      OutlinedButton.icon(
-                        onPressed: _retryLoading,
-                        icon: const Icon(Icons.refresh_rounded),
-                        label: const Text('إعادة المحاولة'),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
-              TextField(
-                controller: _searchController,
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  labelText: 'بحث عن علامة تجارية',
-                  prefixIcon: const Icon(Icons.search_rounded),
-                  suffixIcon: _searchController.text.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: 'مسح البحث',
-                          onPressed: () {
-                            _searchController.clear();
-                            setState(() {});
-                          },
-                          icon: const Icon(Icons.close_rounded),
-                        ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              if (visible.isEmpty)
-                const AdminScreenEmpty(label: 'لا توجد نتائج مطابقة للبحث.')
-              else
-                ReorderableListView.builder(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: visible.length,
-                  onReorderItem: (oldIndex, newIndex) =>
-                      _reorderVisible(visible, oldIndex, newIndex),
-                  itemBuilder: (context, index) {
-                    final brand = visible[index];
-                    final fullIndex = _orderedIds.indexOf(brand.id);
-                    return Card(
-                      key: ValueKey<String>('brand_order_${brand.id}'),
-                      margin: const EdgeInsets.only(bottom: 8),
-                      elevation: 0,
-                      color: const Color(0xFFF8FAFC),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        side: const BorderSide(color: Color(0xFFE4E7EC)),
-                      ),
-                      child: ListTile(
-                        contentPadding: const EdgeInsetsDirectional.fromSTEB(
-                          10,
-                          4,
-                          6,
-                          4,
-                        ),
-                        leading: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            _OrderNumberField(
-                              key: ValueKey<String>(
-                                'brand_position_${brand.id}',
-                              ),
-                              position: fullIndex + 1,
-                              maxPosition: _orderedIds.length,
-                              categoryName: brand.name,
-                              onPositionChanged: (position) =>
-                                  _moveToPosition(brand.id, position),
+            final positions = {
+              for (var n = 0; n < _orderedIds.length; n++) _orderedIds[n]: n,
+            };
+            return SafeArea(
+              child: Column(
+                children: [
+                  Expanded(
+                    child: CustomScrollView(
+                      slivers: [
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                          sliver: SliverToBoxAdapter(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Text(
+                                  'اكتب رقم المركز ثم اضغط «تم»، أو استخدم الأسهم ومقبض السحب.',
+                                  style: Theme.of(context).textTheme.bodyMedium,
+                                ),
+                                const SizedBox(height: 12),
+                                if (waiting) ...<Widget>[
+                                  const AdminSectionCard(
+                                    child: Row(
+                                      children: <Widget>[
+                                        SizedBox.square(
+                                          dimension: 20,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        ),
+                                        SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            'ظهرت العلامات من الكاش، وجارٍ تحميل صلاحيات الحفظ في الخلفية...',
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                ] else if (snapshot.hasError &&
+                                    _current == null) ...<Widget>[
+                                  AdminSectionCard(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: <Widget>[
+                                        const Text(
+                                          'تم عرض العلامات من الكاش، لكن تعذر تحميل صلاحيات الحفظ من حساب الإدارة.',
+                                          style: TextStyle(
+                                            color: Color(0xFFD31225),
+                                            fontWeight: FontWeight.w800,
+                                            height: 1.5,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 10),
+                                        OutlinedButton.icon(
+                                          onPressed: _retryLoading,
+                                          icon: const Icon(
+                                            Icons.refresh_rounded,
+                                          ),
+                                          label: const Text('إعادة المحاولة'),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                ],
+                                TextField(
+                                  controller: _searchController,
+                                  onChanged: (_) => setState(() {}),
+                                  decoration: InputDecoration(
+                                    labelText: 'بحث عن علامة تجارية',
+                                    prefixIcon: const Icon(
+                                      Icons.search_rounded,
+                                    ),
+                                    suffixIcon: _searchController.text.isEmpty
+                                        ? null
+                                        : IconButton(
+                                            tooltip: 'مسح البحث',
+                                            onPressed: () {
+                                              _searchController.clear();
+                                              setState(() {});
+                                            },
+                                            icon: const Icon(
+                                              Icons.close_rounded,
+                                            ),
+                                          ),
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        'العلامات: ${visible.length} من ${brands.length}',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                    if (_dirty)
+                                      const Text(
+                                        'تعديلات غير محفوظة',
+                                        style: TextStyle(
+                                          color: Color(0xFFD31225),
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                              ],
                             ),
-                            const SizedBox(width: 8),
-                            _BrandLogo(brand: brand, size: 48),
-                          ],
+                          ),
                         ),
-                        title: Text(
-                          brand.name,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            IconButton(
-                              tooltip: 'تحريك للأعلى',
-                              onPressed: fullIndex == 0
-                                  ? null
-                                  : () => _moveBy(brand.id, -1),
-                              icon: const Icon(Icons.keyboard_arrow_up_rounded),
+                        if (visible.isEmpty)
+                          const SliverToBoxAdapter(
+                            child: AdminScreenEmpty(
+                              label: 'لا توجد نتائج مطابقة للبحث.',
                             ),
-                            IconButton(
-                              tooltip: 'تحريك للأسفل',
-                              onPressed: fullIndex == _orderedIds.length - 1
-                                  ? null
-                                  : () => _moveBy(brand.id, 1),
-                              icon: const Icon(
-                                Icons.keyboard_arrow_down_rounded,
-                              ),
+                          )
+                        else
+                          SliverPadding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            sliver: SliverReorderableList(
+                              itemCount: visible.length,
+                              onReorderItem: (from, to) =>
+                                  _reorderVisible(visible, from, to),
+                              itemBuilder: (context, index) {
+                                final brand = visible[index];
+                                final fullIndex = positions[brand.id]!;
+                                return Card(
+                                  key: ValueKey<String>(
+                                    'brand_order_${brand.id}',
+                                  ),
+                                  elevation: 0,
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  color:
+                                      Theme.of(context).brightness ==
+                                          Brightness.dark
+                                      ? null
+                                      : const Color(0xFFF8FAFC),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                    side: const BorderSide(
+                                      color: Color(0xFFE4E7EC),
+                                    ),
+                                  ),
+                                  child: AbsorbPointer(
+                                    absorbing: !_editable,
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 8,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          _OrderNumberField(
+                                            key: ValueKey<String>(
+                                              'brand_position_${brand.id}',
+                                            ),
+                                            position: fullIndex + 1,
+                                            maxPosition: _orderedIds.length,
+                                            categoryName: brand.name,
+                                            onPositionChanged: (p) =>
+                                                _moveToPosition(brand.id, p),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          _BrandLogo(brand: brand, size: 42),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              brand.name,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w800,
+                                              ),
+                                            ),
+                                          ),
+                                          IconButton(
+                                            tooltip: 'تحريك للأعلى',
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            onPressed:
+                                                fullIndex == 0 || !_editable
+                                                ? null
+                                                : () => _moveBy(brand.id, -1),
+                                            icon: const Icon(
+                                              Icons.keyboard_arrow_up_rounded,
+                                            ),
+                                          ),
+                                          IconButton(
+                                            tooltip: 'تحريك للأسفل',
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            onPressed:
+                                                fullIndex ==
+                                                        _orderedIds.length -
+                                                            1 ||
+                                                    !_editable
+                                                ? null
+                                                : () => _moveBy(brand.id, 1),
+                                            icon: const Icon(
+                                              Icons.keyboard_arrow_down_rounded,
+                                            ),
+                                          ),
+                                          ReorderableDragStartListener(
+                                            key: ValueKey(
+                                              'brand_drag_${brand.id}',
+                                            ),
+                                            index: index,
+                                            enabled: _editable,
+                                            child: const Padding(
+                                              padding: EdgeInsets.symmetric(
+                                                vertical: 10,
+                                                horizontal: 6,
+                                              ),
+                                              child: Icon(
+                                                Icons.drag_handle_rounded,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
-                            const Icon(Icons.drag_handle_rounded),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              const SizedBox(height: 12),
-              Wrap(
-                alignment: WrapAlignment.end,
-                spacing: 10,
-                runSpacing: 10,
-                children: <Widget>[
-                  OutlinedButton.icon(
-                    onPressed: _orderedIds.isEmpty ? null : _preview,
-                    icon: const Icon(Icons.visibility_rounded),
-                    label: const Text('معاينة الترتيب'),
-                  ),
-                  FilledButton.icon(
-                    onPressed: _saving || _current == null ? null : _save,
-                    icon: const Icon(Icons.save_rounded),
-                    label: Text(
-                      _saving
-                          ? 'جارٍ التحقق والحفظ...'
-                          : _current == null
-                          ? 'الحفظ بانتظار صلاحيات الإدارة'
-                          : 'حفظ التغييرات',
+                          ),
+                      ],
                     ),
                   ),
+                  if (MediaQuery.viewInsetsOf(context).bottom == 0)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: _saving ? null : _preview,
+                              child: const FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text('معاينة الترتيب'),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: _editable ? _save : null,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (_saving)
+                                      const SizedBox.square(
+                                        dimension: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    else
+                                      const Icon(Icons.save_rounded, size: 18),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      _saving
+                                          ? 'جارٍ الحفظ...'
+                                          : 'حفظ التغييرات',
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
-            ],
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
