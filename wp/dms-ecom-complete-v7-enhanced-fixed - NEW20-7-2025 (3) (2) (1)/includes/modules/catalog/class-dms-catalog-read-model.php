@@ -329,40 +329,42 @@ final class DMS_Catalog_Read_Model {
 	/**
 	 * Exact identifier search first, then normalized partial text search.
 	 */
-	public static function search_product_ids( $query, $limit = 200 ) {
+	public static function search_product_ids( $query, $limit = 2000 ) {
 		global $wpdb;
 		if ( ! self::is_ready() ) {
 			return null;
 		}
 		$query = trim( (string) $query );
-		$limit = max( 1, min( 500, absint( $limit ) ) );
+		$limit = max( 1, min( 2000, absint( $limit ) ) );
 		if ( $query === '' ) {
 			return array();
 		}
 		$tables     = self::tables();
 		$normalized = self::normalize_search_text( $query );
 		$numeric_id = ctype_digit( $query ) ? absint( $query ) : 0;
-		$like       = '%' . $wpdb->esc_like( $normalized ) . '%';
+		// A query of punctuation alone normalizes to nothing and must not match all.
+		$like       = $normalized === '' ? '' : '%' . $wpdb->esc_like( $normalized ) . '%';
+		$text_match = $like === '' ? '' : $wpdb->prepare( 'OR search.search_normalized LIKE %s', $like );
 		$sql        = $wpdb->prepare(
 			"SELECT search.product_id
              FROM {$tables['search']} search
              INNER JOIN {$tables['index']} idx ON idx.product_id = search.product_id AND idx.visible = 1
-             WHERE search.product_id = %d
+             INNER JOIN {$wpdb->posts} posts ON posts.ID = search.product_id
+             WHERE (search.product_id = %d
                 OR EXISTS (
                     SELECT 1 FROM {$tables['identifiers']} identifiers
                     WHERE identifiers.product_id = search.product_id AND identifiers.identifier_value = %s
                 )
-                OR search.search_normalized LIKE %s
+                {$text_match})
              ORDER BY (search.product_id = %d) DESC,
                       EXISTS (
                           SELECT 1 FROM {$tables['identifiers']} exact_identifiers
                           WHERE exact_identifiers.product_id = search.product_id AND exact_identifiers.identifier_value = %s
                       ) DESC,
-                      idx.sort_order ASC, search.product_id DESC
+                      posts.post_date_gmt DESC, search.product_id DESC
              LIMIT %d",
 			$numeric_id,
 			$query,
-			$like,
 			$numeric_id,
 			$query,
 			$limit
@@ -441,11 +443,21 @@ final class DMS_Catalog_Read_Model {
 
 	public static function schedule_rebuild( $cursor = 0 ) {
 		$cursor = absint( $cursor );
-		if ( function_exists( 'as_has_scheduled_action' ) && as_has_scheduled_action( self::REBUILD_HOOK, null, 'dms-ecom' ) ) {
-			return;
-		}
-		if ( function_exists( 'as_enqueue_async_action' ) ) {
-			as_enqueue_async_action( self::REBUILD_HOOK, array( $cursor ), 'dms-ecom', true );
+		if ( function_exists( 'as_enqueue_async_action' ) && function_exists( 'as_get_scheduled_actions' ) ) {
+			// Only a pending batch counts. The running batch schedules its successor,
+			// so "has scheduled" or a unique enqueue would end the chain after it.
+			$pending = as_get_scheduled_actions(
+				array(
+					'hook'     => self::REBUILD_HOOK,
+					'group'    => 'dms-ecom',
+					'status'   => 'pending',
+					'per_page' => 1,
+				),
+				'ids'
+			);
+			if ( empty( $pending ) ) {
+				as_enqueue_async_action( self::REBUILD_HOOK, array( $cursor ), 'dms-ecom' );
+			}
 			return;
 		}
 		if ( ! wp_next_scheduled( self::REBUILD_HOOK ) ) {
@@ -483,6 +495,17 @@ final class DMS_Catalog_Read_Model {
 		}
 	}
 
+	/** Keep the text inside a TEXT column without splitting a character. */
+	public static function limit_search_text( $value ) {
+		$value = (string) $value;
+		return function_exists( 'mb_strcut' ) ? mb_strcut( $value, 0, 60000, 'UTF-8' ) : substr( $value, 0, 60000 );
+	}
+
+	private static function plain_text( $html ) {
+		// Tags become spaces so neighbouring words stay separate.
+		return trim( (string) preg_replace( '/\s+/u', ' ', (string) preg_replace( '/<[^>]*>/', ' ', (string) $html ) ) );
+	}
+
 	public static function normalize_search_text( $value ) {
 		$value = function_exists( 'remove_accents' ) ? remove_accents( (string) $value ) : (string) $value;
 		$value = strtr(
@@ -507,8 +530,8 @@ final class DMS_Catalog_Read_Model {
 		global $wpdb;
 		$sku       = method_exists( $product, 'get_sku' ) ? trim( (string) $product->get_sku() ) : '';
 		$barcodes  = array();
-		$meta_keys = function_exists( 'dms_ecom_catalog_barcode_meta_keys' )
-			? dms_ecom_catalog_barcode_meta_keys()
+		$meta_keys = function_exists( 'dms_ecom_catalog_search_meta_keys' )
+			? array_diff( dms_ecom_catalog_search_meta_keys(), array( '_sku' ) )
 			: array( '_barcode_1', '_barcode_2', '_barcode_3', '_barcode_4', 'barcode', '_barcode' );
 		foreach ( $meta_keys as $meta_key ) {
 			$barcode = trim( (string) get_post_meta( $product_id, $meta_key, true ) );
@@ -525,8 +548,11 @@ final class DMS_Catalog_Read_Model {
 			(string) get_post_meta( $product_id, '_name_en', true ),
 			(string) get_post_meta( $product_id, 'product_name_en', true ),
 			(string) get_post_meta( $product_id, '_product_code', true ),
+			// Descriptions last, so a very long one is what gets cut.
+			self::plain_text( get_post_field( 'post_excerpt', $product_id ) ),
+			self::plain_text( get_post_field( 'post_content', $product_id ) ),
 		);
-		$search_text = trim( implode( ' ', array_filter( array_map( 'strval', $text_parts ) ) ) );
+		$search_text = self::limit_search_text( trim( implode( ' ', array_filter( array_map( 'strval', $text_parts ) ) ) ) );
 		$wpdb->replace(
 			$table,
 			array(
