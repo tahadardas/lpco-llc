@@ -1,14 +1,17 @@
+import 'dart:math' as math;
+import 'service_pdf_print.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 class ServicePdfZoomViewport extends StatefulWidget {
   final double height;
-  final Widget child;
-
+  final Widget Function(ScrollController controller, ScrollPhysics physics)
+  builder;
   const ServicePdfZoomViewport({
     super.key,
     required this.height,
-    required this.child,
+    required this.builder,
   });
 
   @override
@@ -16,220 +19,159 @@ class ServicePdfZoomViewport extends StatefulWidget {
 }
 
 class _ServicePdfZoomViewportState extends State<ServicePdfZoomViewport> {
-  static const double _minimumScale = 0.5;
-  static const double _maximumScale = 3;
-  static const double _scaleStep = 0.25;
-  static const double _scaleEpsilon = 0.001;
-
-  final TransformationController _controller = TransformationController();
-  final ValueNotifier<double> _scale = ValueNotifier<double>(1);
-  final GlobalKey _viewportKey = GlobalKey();
-  final Map<int, Offset> _activePointers = <int, Offset>{};
-  Offset? _gestureSceneAnchor;
-  bool _panEnabled = false;
+  static const _minimumScale = 0.5;
+  static const _maximumScale = 3.0;
+  final _scale = ValueNotifier(1.0);
+  final _x = ScrollController();
+  final _y = ScrollController();
+  final _touches = <int, Offset>{};
+  double _width = 0;
+  double? _span;
+  Offset get _center => Offset(_width / 2, widget.height / 2);
 
   @override
+  void initState() {
+    super.initState();
+    _release = guardPdfWheel((point) {
+      final box = _surface.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) return false;
+      final hit = HitTestResult();
+      GestureBinding.instance.hitTestInView(
+        hit,
+        point,
+        View.of(context).viewId,
+      );
+      return hit.path.any((entry) => entry.target == box);
+    });
+  }
+
+  final _surface = GlobalKey();
+  late final VoidCallback _release;
+  @override
   void dispose() {
-    _controller.dispose();
+    _release();
+    _x.dispose();
+    _y.dispose();
     _scale.dispose();
     super.dispose();
   }
 
-  void _setScale(double value) {
-    final normalized = value.clamp(_minimumScale, _maximumScale).toDouble();
-    final size = _viewportSize;
-    if (normalized <= _minimumScale + _scaleEpsilon || size == null) {
-      _controller.value = Matrix4.identity();
-    } else {
-      final focalPoint = Offset(size.width / 2, size.height / 2);
-      final scenePoint = _controller.toScene(focalPoint);
-      final translation = _clampedTranslation(
-        size: size,
-        scale: normalized,
-        translation: Offset(
-          focalPoint.dx - (scenePoint.dx * normalized),
-          focalPoint.dy - (scenePoint.dy * normalized),
-        ),
-      );
-      _controller.value = _matrix(normalized, translation);
-    }
-    _scale.value = normalized;
-    _updatePanEnabled(normalized);
-  }
-
-  Size? get _viewportSize {
-    final renderObject = _viewportKey.currentContext?.findRenderObject();
-    return renderObject is RenderBox && renderObject.hasSize
-        ? renderObject.size
-        : null;
-  }
-
-  Matrix4 _matrix(double scale, Offset translation) {
-    final matrix = Matrix4.identity();
-    matrix.setEntry(0, 0, scale);
-    matrix.setEntry(1, 1, scale);
-    matrix.setTranslationRaw(translation.dx, translation.dy, 0);
-    return matrix;
-  }
-
-  Offset _clampedTranslation({
-    required Size size,
-    required double scale,
-    required Offset translation,
-  }) {
-    final minimumX = size.width * (1 - scale);
-    final minimumY = size.height * (1 - scale);
-    return Offset(
-      translation.dx.clamp(minimumX, 0).toDouble(),
-      translation.dy.clamp(minimumY, 0).toDouble(),
-    );
-  }
-
-  void _updatePanEnabled(double scale) {
-    final next = scale > _minimumScale + _scaleEpsilon;
-    if (next != _panEnabled && mounted) {
-      setState(() => _panEnabled = next);
-    }
-  }
-
-  void _syncScale({bool settle = false}) {
-    final current = _controller.value
-        .getMaxScaleOnAxis()
-        .clamp(_minimumScale, _maximumScale)
-        .toDouble();
-    if (settle) {
-      final size = _viewportSize;
-      if (current <= _minimumScale + _scaleEpsilon || size == null) {
-        _controller.value = Matrix4.identity();
-      } else {
-        final translation = _controller.value.getTranslation();
-        _controller.value = _matrix(
-          current,
-          _clampedTranslation(
-            size: size,
-            scale: current,
-            translation: Offset(translation.x, translation.y),
-          ),
-        );
+  void _zoom(double value, [Offset? anchor]) {
+    final next = value.clamp(_minimumScale, _maximumScale).toDouble();
+    final old = _scale.value;
+    if (next == old || !_x.hasClients || !_y.hasClients) return;
+    final focal = anchor ?? _center;
+    // Keep the same point on the page under the pointer, including centered margins.
+    final left = math.max(0.0, 1 - old) * _width / 2;
+    final newLeft = math.max(0.0, 1 - next) * _width / 2;
+    final x = (_x.offset + focal.dx - left) * next / old + newLeft - focal.dx;
+    final y = (_y.offset + focal.dy) * next / old - focal.dy;
+    _scale.value = next;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || next != _scale.value) return;
+      void restore(ScrollController controller, double offset) {
+        if (controller.hasClients) {
+          controller.jumpTo(
+            offset.clamp(0.0, controller.position.maxScrollExtent).toDouble(),
+          );
+        }
       }
-      _updatePanEnabled(current);
-    }
-    if ((_scale.value - current).abs() >= 0.005) {
-      _scale.value = current;
-    }
+
+      restore(_x, x);
+      restore(_y, y);
+    });
   }
 
-  void _handleInteractionStart(ScaleStartDetails details) {
-    _gestureSceneAnchor ??= _controller.toScene(details.localFocalPoint);
-  }
-
-  void _handleInteractionUpdate(ScaleUpdateDetails details) {
-    final size = _viewportSize;
-    final anchor = _gestureSceneAnchor;
-    final focalPoint = _activeFocalPoint ?? details.localFocalPoint;
-    final current = _controller.value
-        .getMaxScaleOnAxis()
-        .clamp(_minimumScale, _maximumScale)
-        .toDouble();
-    if (size != null && anchor != null) {
-      final translation = _clampedTranslation(
-        size: size,
-        scale: current,
-        translation: Offset(
-          focalPoint.dx - (anchor.dx * current),
-          focalPoint.dy - (anchor.dy * current),
-        ),
-      );
-      _controller.value = _matrix(current, translation);
+  void _touch(PointerEvent e) {
+    if (e.kind != PointerDeviceKind.touch) return;
+    if (e is PointerUpEvent || e is PointerCancelEvent) {
+      _touches.remove(e.pointer);
+    } else {
+      _touches[e.pointer] = e.localPosition;
     }
-    _syncScale();
-  }
-
-  void _handleInteractionEnd(ScaleEndDetails details) {
-    if (_activePointers.isEmpty) {
-      _gestureSceneAnchor = null;
+    if (_touches.length != 2) {
+      if (_span != null) setState(() => _span = null);
+      return;
     }
-    _syncScale(settle: true);
-  }
-
-  Offset? get _activeFocalPoint {
-    if (_activePointers.isEmpty) return null;
-    var sum = Offset.zero;
-    for (final position in _activePointers.values) {
-      sum += position;
+    final a = _touches.values.first, b = _touches.values.last;
+    final distance = (a - b).distance;
+    final previous = _span;
+    if (previous == null) {
+      setState(() => _span = distance);
+    } else if (previous > 0 && distance > 0) {
+      _zoom(_scale.value * distance / previous, (a + b) / 2);
+      _span = distance;
     }
-    return sum / _activePointers.length.toDouble();
-  }
-
-  void _handlePointerDown(PointerDownEvent event) {
-    _activePointers[event.pointer] = event.localPosition;
-    final focalPoint = _activeFocalPoint;
-    if (focalPoint != null) {
-      _gestureSceneAnchor = _controller.toScene(focalPoint);
-    }
-  }
-
-  void _handlePointerMove(PointerMoveEvent event) {
-    if (_activePointers.containsKey(event.pointer)) {
-      _activePointers[event.pointer] = event.localPosition;
-    }
-  }
-
-  void _handlePointerEnd(PointerEvent event) {
-    _activePointers.remove(event.pointer);
-    final focalPoint = _activeFocalPoint;
-    _gestureSceneAnchor = focalPoint == null
-        ? null
-        : _controller.toScene(focalPoint);
   }
 
   @override
   Widget build(BuildContext context) {
+    final physics = _span == null
+        ? const ClampingScrollPhysics()
+        : const NeverScrollableScrollPhysics();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
+      children: [
         _PdfZoomControls(
           scaleListenable: _scale,
-          onZoomOut: () => _setScale(_scale.value - _scaleStep),
-          onReset: () => _setScale(1),
-          onZoomIn: () => _setScale(_scale.value + _scaleStep),
+          onZoomOut: () => _zoom(_scale.value - .25),
+          onReset: () => _zoom(1),
+          onZoomIn: () => _zoom(_scale.value + .25),
         ),
         const SizedBox(height: 8),
         ClipRRect(
           borderRadius: BorderRadius.circular(12),
           child: SizedBox(
-            key: _viewportKey,
+            key: _surface,
             height: widget.height,
             child: LayoutBuilder(
-              builder: (context, constraints) {
+              builder: (context, c) {
+                _width = c.maxWidth;
                 return Directionality(
                   textDirection: TextDirection.ltr,
                   child: Listener(
-                    onPointerDown: _handlePointerDown,
-                    onPointerMove: _handlePointerMove,
-                    onPointerUp: _handlePointerEnd,
-                    onPointerCancel: _handlePointerEnd,
-                    child: InteractiveViewer(
-                      key: const ValueKey<String>('service_pdf_zoom_viewport'),
-                      transformationController: _controller,
-                      minScale: _minimumScale,
-                      maxScale: _maximumScale,
-                      panEnabled: _panEnabled,
-                      panAxis: PanAxis.free,
-                      scaleEnabled: true,
-                      constrained: true,
-                      clipBehavior: Clip.hardEdge,
-                      alignment: Alignment.topCenter,
-                      boundaryMargin: EdgeInsets.zero,
-                      onInteractionStart: _handleInteractionStart,
-                      onInteractionUpdate: _handleInteractionUpdate,
-                      onInteractionEnd: _handleInteractionEnd,
-                      child: SizedBox(
-                        width: constraints.maxWidth,
-                        height: constraints.maxHeight,
-                        child: AbsorbPointer(
-                          absorbing: _panEnabled,
-                          child: widget.child,
+                    key: const ValueKey('service_pdf_zoom_viewport'),
+                    behavior: HitTestBehavior.opaque,
+                    onPointerDown: _touch,
+                    onPointerMove: _touch,
+                    onPointerUp: _touch,
+                    onPointerCancel: _touch,
+                    // Inner scrollables claim the signal first. Consume any remainder at their edges.
+                    onPointerSignal: (event) {
+                      if (event is PointerScrollEvent) {
+                        GestureBinding.instance.pointerSignalResolver.register(
+                          event,
+                          (_) {},
+                        );
+                      }
+                    },
+                    child: ColoredBox(
+                      color: Theme.of(
+                        context,
+                      ).colorScheme.surfaceContainerHighest,
+                      child: Scrollbar(
+                        controller: _x,
+                        thumbVisibility: true,
+                        notificationPredicate: (n) =>
+                            n.metrics.axis == Axis.horizontal,
+                        child: SingleChildScrollView(
+                          controller: _x,
+                          physics: physics,
+                          scrollDirection: Axis.horizontal,
+                          child: ValueListenableBuilder<double>(
+                            valueListenable: _scale,
+                            child: widget.builder(_y, physics),
+                            builder: (context, scale, child) => SizedBox(
+                              width: math.max(1.0, scale) * _width,
+                              child: Align(
+                                alignment: Alignment.topCenter,
+                                child: SizedBox(
+                                  width: _width * scale,
+                                  child: child,
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -262,32 +204,31 @@ class _PdfZoomControls extends StatelessWidget {
     return ValueListenableBuilder<double>(
       valueListenable: scaleListenable,
       builder: (context, scale, _) {
+        final rtl = Directionality.of(context) == TextDirection.rtl;
         final percentage = (scale * 100).round();
         return DecoratedBox(
           decoration: BoxDecoration(
-            color: const Color(0xFFF7F8FA),
+            color: Theme.of(context).colorScheme.surfaceContainerLow,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: const Color(0xFFE2E5EA)),
+            border: Border.all(color: Theme.of(context).dividerColor),
           ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             child: Row(
               key: const ValueKey<String>('service_pdf_zoom_controls'),
               children: <Widget>[
-                const Expanded(
+                Expanded(
                   child: Text(
-                    'تكبير ملف PDF',
-                    textAlign: TextAlign.right,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF475467),
-                    ),
+                    rtl ? 'تكبير ملف PDF' : 'PDF zoom',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.start,
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
                   ),
                 ),
                 _PdfZoomButton(
                   key: const ValueKey<String>('service_pdf_zoom_out'),
-                  tooltip: 'تصغير ملف PDF',
+                  tooltip: rtl ? 'تصغير ملف PDF' : 'Zoom out',
                   icon: Icons.remove_rounded,
                   onPressed: scale <= _ServicePdfZoomViewportState._minimumScale
                       ? null
@@ -312,7 +253,7 @@ class _PdfZoomControls extends StatelessWidget {
                 ),
                 _PdfZoomButton(
                   key: const ValueKey<String>('service_pdf_zoom_in'),
-                  tooltip: 'تكبير ملف PDF',
+                  tooltip: rtl ? 'تكبير ملف PDF' : 'Zoom in',
                   icon: Icons.add_rounded,
                   onPressed: scale >= _ServicePdfZoomViewportState._maximumScale
                       ? null
