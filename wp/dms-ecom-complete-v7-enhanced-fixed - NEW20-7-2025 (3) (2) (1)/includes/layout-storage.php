@@ -20,7 +20,7 @@ function lpco_layout_storage_snapshot($name) {
  * All LPCO writers must use this function. The option and term metadata are
  * committed together. A stale revision is rejected while holding the lock.
  */
-function lpco_layout_storage_save($name, $revision, $build, $sync = null) {
+function lpco_layout_storage_save($name, $revision, $build, $sync = null, $invalidate_catalog = true) {
     global $wpdb;
     if (!is_string($revision) || !preg_match('/^[a-f0-9]{64}$/D', $revision)) {
         return new WP_Error('layout_revision_required', 'أعد تحميل الترتيب قبل الحفظ.', array('status' => 409));
@@ -95,6 +95,6 @@ function lpco_layout_storage_save($name, $revision, $build, $sync = null) {
         foreach (array_unique($touched) as $id) { wp_cache_delete($id, 'term_meta'); }
         $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
     }
-    if (function_exists('lpco_dms_clear_catalog_cache')) { lpco_dms_clear_catalog_cache('layout_saved', 0); }
+    if ($invalidate_catalog && function_exists('lpco_dms_clear_catalog_cache')) { lpco_dms_clear_catalog_cache('layout_saved', 0); }
     return $result;
 }

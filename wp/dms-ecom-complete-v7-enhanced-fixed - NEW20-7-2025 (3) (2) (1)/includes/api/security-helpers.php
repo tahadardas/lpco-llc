@@ -67,7 +67,12 @@ function lpco_dms_layout_cache_version_for_prefix($prefix) {
     }
 
     $config = lpco_app_layout_config_get();
-    return isset($config['updated_at']) ? sanitize_text_field((string) $config['updated_at']) : '';
+    // A timestamp cannot distinguish two admin saves in the same second.
+    if ($prefix === 'brands') {
+        return hash('sha256', serialize(array($config['brands'] ?? array(), $config['hidden_brands'] ?? array())));
+    }
+    unset($config['brands'], $config['updated_at'], $config['revision']);
+    return hash('sha256', serialize($config));
 }
 }
 

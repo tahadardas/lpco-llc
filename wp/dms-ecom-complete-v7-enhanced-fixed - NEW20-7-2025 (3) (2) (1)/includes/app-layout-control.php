@@ -129,8 +129,11 @@ function lpco_app_layout_config_save($input, $sync_scope = null, $revision = nul
         }
         return true;
     };
+    // Brand lists have their own content-based cache key. Keep product caches warm.
+    $brands_only = $sync_scope === 'brands' && array_keys($input) === array('brands');
     $result = lpco_layout_storage_save(LPCO_APP_LAYOUT_CONFIG_OPTION, $revision,
-        function($existing) use ($input) { return lpco_app_layout_build_config($input, $existing); }, $sync);
+        function($existing) use ($input) { return lpco_app_layout_build_config($input, $existing); },
+        $sync, !$brands_only);
     if (is_wp_error($result)) { return $result; }
     $config = $result['value'];
     $config['storage_revision'] = $result['revision'];

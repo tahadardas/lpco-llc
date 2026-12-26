@@ -89,10 +89,15 @@ $stale = dms_admin_save_term_ordering(new WP_REST_Request(array('scope' => 'bran
 check_order($stale instanceof WP_Error && $stale->code === 'layout_conflict', 'Stale write accepted');
 $revision = lpco_layout_storage_snapshot(LPCO_APP_LAYOUT_CONFIG_OPTION)['revision'];
 $queries = array();
+$flushes_before = $GLOBALS['catalog_flushes'] ?? 0;
+function lpco_dms_clear_catalog_cache($reason, $product) {
+    $GLOBALS['catalog_flushes'] = ($GLOBALS['catalog_flushes'] ?? 0) + 1;
+}
 $result = dms_admin_save_term_ordering(new WP_REST_Request(array('scope' => 'brands', 'ids' => array(2002, 2001), 'storage_revision' => $revision)));
 $stored = unserialize($wpdb->raw);
 check_order($result instanceof WP_REST_Response && $stored['brands'] === array(2002, 2001), 'Brand save failed');
 check_order($stored['categories'] === array(2, 1) && $stored['hidden_brands'] === array(2002), 'Brand save changed unrelated settings');
+check_order(($GLOBALS['catalog_flushes'] ?? 0) === $flushes_before, 'Brand save flushed the product catalog');
 check_order(!in_array('product_cat', $queries, true), 'Brand save queried categories');
 $before = $wpdb->raw; $meta = $wpdb->meta;
 $revision = lpco_layout_storage_snapshot(LPCO_APP_LAYOUT_CONFIG_OPTION)['revision'];
