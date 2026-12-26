@@ -16,7 +16,7 @@ class ServicePdfZoomViewport extends StatefulWidget {
 }
 
 class _ServicePdfZoomViewportState extends State<ServicePdfZoomViewport> {
-  static const double _minimumScale = 1;
+  static const double _minimumScale = 0.5;
   static const double _maximumScale = 3;
   static const double _scaleStep = 0.25;
   static const double _scaleEpsilon = 0.001;

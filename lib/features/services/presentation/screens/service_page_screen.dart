@@ -678,6 +678,7 @@ class _InlineServicePdf extends StatefulWidget {
 class _InlineServicePdfState extends State<_InlineServicePdf> {
   late Future<ServiceAssetBytes> _assetFuture;
   bool _downloading = false;
+  bool _printing = false;
 
   @override
   void initState() {
@@ -715,6 +716,25 @@ class _InlineServicePdfState extends State<_InlineServicePdf> {
       }
     } finally {
       if (mounted) setState(() => _downloading = false);
+    }
+  }
+
+  Future<void> _print(ServiceAssetBytes data) async {
+    if (_printing) return;
+    setState(() => _printing = true);
+    try {
+      await Printing.layoutPdf(
+        name: data.filename,
+        onLayout: (_) async => data.bytes,
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تعذرت طباعة ملف PDF على هذا الجهاز.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _printing = false);
     }
   }
 
@@ -793,38 +813,82 @@ class _InlineServicePdfState extends State<_InlineServicePdf> {
                     ),
                   ),
                   const SizedBox(width: 10),
-                  SizedBox(
-                    width: 128,
-                    child: FilledButton.icon(
-                      key: const ValueKey<String>(
-                        'service_pdf_download_button',
-                      ),
-                      onPressed: _downloading ? null : () => _download(data),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(0, 40),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      SizedBox(
+                        width: 128,
+                        child: FilledButton.icon(
+                          key: const ValueKey<String>(
+                            'service_pdf_download_button',
+                          ),
+                          onPressed: _downloading
+                              ? null
+                              : () => _download(data),
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, 40),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            visualDensity: VisualDensity.compact,
+                            textStyle: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          icon: _downloading
+                              ? const SizedBox.square(
+                                  dimension: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.download_rounded, size: 18),
+                          label: const Text(
+                            'تحميل PDF',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
                         ),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        visualDensity: VisualDensity.compact,
-                        textStyle: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w800,
+                      ),
+                      SizedBox(
+                        width: 128,
+                        child: FilledButton.icon(
+                          key: const ValueKey<String>(
+                            'service_pdf_print_button',
+                          ),
+                          onPressed: _printing ? null : () => _print(data),
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, 40),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            visualDensity: VisualDensity.compact,
+                            textStyle: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          icon: _printing
+                              ? const SizedBox.square(
+                                  dimension: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.print_rounded, size: 18),
+                          label: const Text(
+                            'طباعة PDF',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
                         ),
                       ),
-                      icon: _downloading
-                          ? const SizedBox.square(
-                              dimension: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.download_rounded, size: 18),
-                      label: const Text(
-                        'تحميل PDF',
-                        maxLines: 1,
-                        softWrap: false,
-                      ),
-                    ),
+                    ],
                   ),
                 ],
               ),
