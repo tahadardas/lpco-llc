@@ -1438,7 +1438,7 @@ class AdminBrandOrderingScreen extends StatefulWidget {
     this.productRepository,
     this.onOrderPersisted,
     this.initialBrands = const <AdminTermModel>[],
-    this.configLoadTimeout = const Duration(seconds: 22),
+    this.configLoadTimeout = const Duration(seconds: 35),
   });
 
   final AdminRepository? repository;
@@ -1463,7 +1463,16 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
   bool _saving = false;
   List<int> _savedIds = const [];
   bool get _dirty => _current != null && !listEquals(_orderedIds, _savedIds);
-  bool get _editable => !_saving && _current != null;
+  bool get _editable =>
+      !_saving &&
+      _current?.supportsConcurrency == true &&
+      _current!.storageRevision.trim().isNotEmpty;
+
+  String _loadMessage(Object? error) {
+    if (error is BrandOrderingFailure) return error.message;
+    if (error != null) return 'تعذر تحميل إعدادات الترتيب. أعد المحاولة.';
+    return 'عُرضت العلامات من الخادم للقراءة فقط (HTTP 200). يتطلب الحفظ الآمن إضافة Commerce 7.1.4 أو إصدارًا متوافقًا.';
+  }
 
   Future<void> _leave() async {
     if (_saving) return;
@@ -1651,18 +1660,8 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
   }
 
   Future<void> _save() async {
-    if (_saving || _orderedIds.isEmpty) return;
-    final config = _current;
-    if (config == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'تعذر تحميل صلاحيات الحفظ. اضغط «إعادة المحاولة» ثم احفظ الترتيب.',
-          ),
-        ),
-      );
-      return;
-    }
+    if (!_editable || _orderedIds.isEmpty) return;
+    final config = _current!;
     final expected = List<int>.from(_orderedIds);
     final productCubit = widget.onOrderPersisted == null
         ? context.read<ProductCubit>()
@@ -1871,8 +1870,7 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
             }
             if (brands.isEmpty && snapshot.hasError) {
               return AdminScreenError(
-                message:
-                    'تعذر تحميل العلامات التجارية وإعدادات الترتيب. تحقق من الاتصال وصلاحية حساب الإدارة ثم أعد المحاولة.',
+                message: _loadMessage(snapshot.error),
                 onRetry: _retryLoading,
               );
             }
@@ -1900,7 +1898,9 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 Text(
-                                  'اكتب رقم المركز ثم اضغط «تم»، أو استخدم الأسهم ومقبض السحب.',
+                                  _editable || _saving
+                                      ? 'اكتب رقم المركز ثم اضغط «تم»، أو استخدم الأسهم ومقبض السحب.'
+                                      : 'يمكنك البحث في العلامات ومعاينة القائمة.',
                                   style: Theme.of(context).textTheme.bodyMedium,
                                 ),
                                 const SizedBox(height: 12),
@@ -1917,7 +1917,7 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
                                         SizedBox(width: 10),
                                         Expanded(
                                           child: Text(
-                                            'ظهرت العلامات من الكاش، وجارٍ تحميل صلاحيات الحفظ في الخلفية...',
+                                            'جارٍ التحقق من إعدادات الترتيب على الخادم...',
                                             style: TextStyle(
                                               fontWeight: FontWeight.w700,
                                             ),
@@ -1927,16 +1927,15 @@ class _AdminBrandOrderingScreenState extends State<AdminBrandOrderingScreen> {
                                     ),
                                   ),
                                   const SizedBox(height: 12),
-                                ] else if (snapshot.hasError &&
-                                    _current == null) ...<Widget>[
+                                ] else if (!_saving && !_editable) ...<Widget>[
                                   AdminSectionCard(
                                     child: Column(
                                       crossAxisAlignment:
                                           CrossAxisAlignment.stretch,
                                       children: <Widget>[
-                                        const Text(
-                                          'تم عرض العلامات من الكاش، لكن تعذر تحميل صلاحيات الحفظ من حساب الإدارة.',
-                                          style: TextStyle(
+                                        Text(
+                                          _loadMessage(snapshot.error),
+                                          style: const TextStyle(
                                             color: Color(0xFFD31225),
                                             fontWeight: FontWeight.w800,
                                             height: 1.5,

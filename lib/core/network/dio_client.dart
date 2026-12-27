@@ -364,7 +364,10 @@ class DioClient {
   }
 
   bool _shouldRetry(DioException error) {
-    if (error.type == DioExceptionType.cancel) return false;
+    if (error.type == DioExceptionType.cancel ||
+        error.requestOptions.extra['manualRetryOnly'] == true) {
+      return false;
+    }
 
     final method = error.requestOptions.method.toUpperCase();
     final safeMethod = method == 'GET' || method == 'HEAD';

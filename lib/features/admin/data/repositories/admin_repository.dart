@@ -10,6 +10,11 @@ import 'package:lpco_llc/features/admin/data/models/admin_models.dart';
 import 'package:lpco_llc/features/admin/data/models/admin_order_details_model.dart';
 import 'package:lpco_llc/features/admin/domain/admin_module.dart';
 
+class BrandOrderingFailure implements Exception {
+  const BrandOrderingFailure(this.message);
+  final String message;
+}
+
 class AdminDiscoveryResult {
   final List<AdminModule> modules;
   final DateTime discoveredAt;
@@ -533,9 +538,135 @@ class AdminRepository {
   }
 
   Future<AdminOrderingConfigModel> fetchBrandOrderingConfig() async {
-    return _fetchOrderingConfig(
-      queryParameters: const <String, dynamic>{'scope': 'brands'},
-    );
+    try {
+      if (await _legacyBrandRoutes()) {
+        // 7.1.0 ignores scope and loads the entire product catalogue on /ordering.
+        // This protected endpoint returns the same terms but no write revision.
+        const endpoint = '/dms/v1/admin/brand-category-layout';
+        final response = await _dio.get(
+          endpoint,
+          queryParameters: {'_request': DateTime.now().microsecondsSinceEpoch},
+          options: _orderingOptions('brands'),
+        );
+        _requireBrandSession(response);
+        final data = _detail(_map(response.data, endpoint: endpoint));
+        final available = data['available'];
+        if (response.statusCode != 200 ||
+            available is! Map ||
+            available['brands'] is! List) {
+          throw const BrandOrderingFailure('تعذر قراءة قائمة العلامات من الخادم.');
+        }
+        final terms = available['brands'] as List;
+        // Menu order is not the storefront order. The catalogue supplies IDs
+        // only; never import a write revision from either legacy response.
+        final order = await _storefrontBrandIds(terms.length);
+        return AdminOrderingConfigModel.fromJson({
+          'config': {'brands': order},
+          'available': {'brands': terms},
+        });
+      }
+      return await _fetchOrderingConfig(
+        queryParameters: <String, dynamic>{
+          'scope': 'brands',
+          '_request': DateTime.now().microsecondsSinceEpoch,
+        },
+      );
+    } on DioException catch (error) {
+      final status = error.response?.statusCode;
+      if (error.type == DioExceptionType.cancel) rethrow;
+      final auth = error.requestOptions.headers['Authorization'];
+      if (_usesSharedDio && (auth is! String || !auth.startsWith('Bearer '))) {
+        throw const BrandOrderingFailure('لم تُرسل جلسة الإدارة. أعد تسجيل الدخول.');
+      }
+      if (status == 401 || status == 403) {
+        throw BrandOrderingFailure(status == 401
+            ? 'لم يقبل الخادم جلسة الإدارة (401). أعد تسجيل الدخول.'
+            : 'رفض الخادم الوصول إلى ترتيب العلامات (403). تحقق من صلاحيات الحساب.');
+      }
+      final reason = status != null
+          ? 'تعذر تحميل الترتيب (HTTP $status).'
+          : error.type == DioExceptionType.connectionTimeout ||
+                  error.type == DioExceptionType.receiveTimeout
+              ? 'انتهت مهلة تحميل الترتيب قبل وصول الرد.'
+              : 'تعذر استلام رد صالح لترتيب العلامات.';
+      throw BrandOrderingFailure('$reason${await _checkBrandAccess()}');
+    }
+  }
+
+  Future<List<int>> _storefrontBrandIds(int count) async {
+    const endpoint = '/dms/v1/brands';
+    const pageSize = 50;
+    final ids = <int>{};
+    for (var page = 1; ids.length < count; page++) {
+      final result = await _dio.get(
+        endpoint,
+        queryParameters: {
+          'page': page,
+          'per_page': pageSize,
+          'force_refresh': 1,
+          '_request': DateTime.now().microsecondsSinceEpoch,
+        },
+        options: _orderingOptions('brands'),
+      );
+      final rows = ApiContract.expectList(result.data,
+          endpoint: endpoint, envelopeKeys: const ['data', 'items', 'brands']);
+      final before = ids.length;
+      for (final row in rows.whereType<Map>()) {
+        final id = int.tryParse(row['id'].toString());
+        if (id != null && id > 0) ids.add(id);
+      }
+      if (before == ids.length || rows.length < pageSize) break;
+    }
+    return ids.toList();
+  }
+
+  void _requireBrandSession(Response<dynamic> response) {
+    final auth = response.requestOptions.headers['Authorization'];
+    if (_usesSharedDio && (auth is! String || !auth.startsWith('Bearer ') ||
+        auth.substring(7).trim().isEmpty)) {
+      throw const BrandOrderingFailure('لم تُرسل جلسة الإدارة. أعد تسجيل الدخول.');
+    }
+  }
+
+  // Route discovery can select a read-only fallback, never authorize writes.
+  Future<bool> _legacyBrandRoutes() async {
+    const path = '/dms/v1/admin';
+    try {
+      final result = await _dio.get(
+        path,
+        queryParameters: {'_request': DateTime.now().microsecondsSinceEpoch},
+        options: _orderingOptions('brands'),
+      ).timeout(const Duration(seconds: 5));
+      final routes = _map(result.data, endpoint: path)['routes'];
+      return routes is Map &&
+          routes.containsKey('$path/ordering') &&
+          routes.containsKey('$path/brand-category-layout') &&
+          !routes.containsKey('$path/term-ordering');
+    } on DioException catch (error) {
+      if (error.type == DioExceptionType.cancel) rethrow;
+    } catch (_) {
+      // The protected scoped read is authoritative when discovery is unavailable.
+    }
+    return false;
+  }
+
+  // Diagnostic only. Neither this check nor a cached list authorizes writes.
+  Future<String> _checkBrandAccess() async {
+    try {
+      final response = await _dio.get(
+        '/dms/v1/admin/whoami',
+        queryParameters: {'_request': DateTime.now().microsecondsSinceEpoch},
+        options: _adminOptions(),
+      ).timeout(const Duration(seconds: 7));
+      final data = _detail(_map(response.data, endpoint: '/dms/v1/admin/whoami'));
+      if (response.statusCode == 200 && data['logged_in'] == true &&
+          (data['can_manage_woocommerce'] == true || data['can_manage_options'] == true)) {
+        return ' تأكدت صلاحية الإدارة (HTTP 200).';
+      }
+    } catch (_) {
+      // Preserve the original ordering error.
+    }
+    return '';
   }
 
   Options _orderingOptions(String? scope) {
@@ -543,7 +674,11 @@ class AdminRepository {
     if (scope != 'brands') return options;
     // On web the connection timer also covers waiting for the first byte.
     const timeout = Duration(seconds: 20);
-    return options.copyWith(connectTimeout: timeout, receiveTimeout: timeout);
+    return options.copyWith(
+      connectTimeout: timeout,
+      receiveTimeout: timeout,
+      extra: {...?options.extra, 'manualRetryOnly': true},
+    );
   }
 
   Future<AdminOrderingConfigModel> _fetchOrderingConfig({
@@ -561,7 +696,21 @@ class AdminRepository {
         debugPrint('[ADMIN_ORDERING] scope=${queryParameters?['scope'] ?? 'full'} status=${response.statusCode} ms=${timer.elapsedMilliseconds}');
       }
       final payload = _map(response.data, endpoint: endpoint);
-      return AdminOrderingConfigModel.fromJson(_detail(payload));
+      final detail = _detail(payload);
+      if (queryParameters?['scope'] == 'brands') {
+        _requireBrandSession(response);
+        final available = detail['available'];
+        if (response.statusCode != 200 || detail['config'] is! Map ||
+            available is! Map || available['brands'] is! List) {
+          throw const BrandOrderingFailure('استجابة إعدادات العلامات غير مكتملة. لم يُفعّل الحفظ.');
+        }
+        // Older servers include unrelated product data even for scope=brands.
+        return AdminOrderingConfigModel.fromJson({
+          'config': detail['config'],
+          'available': {'brands': available['brands']},
+        });
+      }
+      return AdminOrderingConfigModel.fromJson(detail);
     } catch (error) {
       if (kDebugMode) {
         debugPrint('[ADMIN_ORDERING] failed=${error.runtimeType} ms=${timer.elapsedMilliseconds}');
@@ -571,7 +720,7 @@ class AdminRepository {
   }
 
   void _requireRevision(bool supported, String revision) {
-    if (!supported || revision.isEmpty) {
+    if (!supported || revision.trim().isEmpty) {
       throw const FormatException('The server does not support safe ordering saves');
     }
   }

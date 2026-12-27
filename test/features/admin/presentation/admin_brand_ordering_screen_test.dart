@@ -16,11 +16,12 @@ class _FakeBrandOrderingRepository extends AdminRepository {
   int saveCount = 0;
   bool failSave = false;
   bool conflict = false;
+  bool legacy = false;
 
   AdminOrderingConfigModel _config() {
     return AdminOrderingConfigModel(
-      storageRevision: 'test-revision',
-      supportsConcurrency: true,
+      storageRevision: legacy ? '' : 'test-revision',
+      supportsConcurrency: !legacy,
       categories: const <int>[1, 2],
       brands: List<int>.from(savedOrder),
       hiddenCategories: const <int>[2],
@@ -88,6 +89,23 @@ class _DelayedBrandOrderingRepository extends AdminRepository {
 }
 
 void main() {
+  testWidgets('legacy ordering response stays read only until safe retry', (tester) async {
+    final repo = _FakeBrandOrderingRepository()..legacy = true;
+    await tester.pumpWidget(MaterialApp(
+      home: AdminBrandOrderingScreen(repository: repo),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('7.1.4'), findsOneWidget);
+    final save = find.widgetWithText(FilledButton, 'حفظ التغييرات');
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    expect(repo.saveCount, 0);
+    repo.legacy = false;
+    await tester.tap(find.text('إعادة المحاولة'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('7.1.4'), findsNothing);
+    expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+  });
+
   testWidgets(
     'timeout keeps edits and allows retry without reporting success',
     (tester) async {
@@ -155,7 +173,7 @@ void main() {
       expect(find.text('بيتا'), findsOneWidget);
       expect(
         find.text(
-          'ظهرت العلامات من الكاش، وجارٍ تحميل صلاحيات الحفظ في الخلفية...',
+          'جارٍ التحقق من إعدادات الترتيب على الخادم...',
         ),
         findsOneWidget,
       );
