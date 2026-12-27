@@ -160,10 +160,11 @@ add_action('rest_api_init', function () {
 /**
  * Directories
  */
-// This directory must be provisioned outside the web root by the operator.
+require_once __DIR__ . '/invoice-browser-storage.php';
 // Never fall back to uploads, even when the private directory is unavailable.
 function dms_invoice_private_dir() {
-    if (!defined('LPCO_PRIVATE_INVOICE_DIR') || !is_string(LPCO_PRIVATE_INVOICE_DIR)) {
+    if (!defined('LPCO_PRIVATE_INVOICE_DIR')) { return dms_invoice_auto_dir(); }
+    if (!is_string(LPCO_PRIVATE_INVOICE_DIR) || trim(LPCO_PRIVATE_INVOICE_DIR) === '') {
         return new WP_Error('invoice_storage_unconfigured', 'لم يُضبط تخزين الفواتير الخاص.', array('status' => 503));
     }
     $dir = realpath(LPCO_PRIVATE_INVOICE_DIR);
@@ -184,7 +185,7 @@ function dms_invoice_private_dir() {
     if ($candidate === '') { return new WP_Error('invoice_storage_unsafe', 'مسار التخزين غير آمن.', array('status' => 503)); }
     foreach ($roots as $root) {
         $real = realpath($root);
-        if ($real === false) { continue; }
+        if ($real === false) { return new WP_Error('invoice_storage_unverified', 'تعذر التحقق من مجلد الويب.', array('status' => 503)); }
         $base = $normalize($real);
         if ($base === '' || $candidate === $base || strpos($candidate . '/', $base . '/') === 0) {
             return new WP_Error('invoice_storage_unsafe', 'يجب وضع الفواتير خارج مجلد الموقع العام.', array('status' => 503));
