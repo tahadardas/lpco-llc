@@ -55,12 +55,7 @@ class AdminRepository {
       };
 
       final modules = kAdminModuleDefinitions.map((definition) {
-        final directCapability = byId[definition.id];
-        final capability =
-            directCapability ??
-            (definition.kind == AdminModuleKind.brandOrdering
-                ? byId['ordering']
-                : null);
+        final capability = byId[definition.id];
         if (capability == null) {
           return definition.copyWith(
             support: AdminModuleSupport.unavailable,
@@ -70,7 +65,7 @@ class AdminRepository {
         }
         return definition.copyWith(
           title:
-              directCapability == null || _string(capability['title']).isEmpty
+              _string(capability['title']).isEmpty
               ? definition.title
               : _string(capability['title']),
           support: AdminModuleSupportX.fromApi(_string(capability['support'])),
@@ -933,7 +928,6 @@ class AdminRepository {
       'products': <String>['/dms/v1/admin/products'],
       'reviews': <String>['/dms/v1/admin/reviews'],
       'ordering': <String>['/dms/v1/admin/ordering'],
-      'brand-ordering': <String>['/dms/v1/admin/ordering'],
     };
 
     return kAdminModuleDefinitions.map((definition) {
