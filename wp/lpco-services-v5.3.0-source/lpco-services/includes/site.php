@@ -5,48 +5,92 @@ function lpco_site_text($ar, $en) {
     return strpos(determine_locale(), 'en') === 0 ? $en : $ar;
 }
 
-add_action('admin_menu', function () {
-    add_submenu_page('lpco2', 'أيقونة الموقع', 'أيقونة الموقع', 'manage_options', 'lpco-site-icon', function () {
-        if (!current_user_can('manage_options')) return;
-        echo '<div class="wrap"><h1>أيقونة خدمات الزبائن</h1><form action="options.php" method="post">';
-        settings_fields('lpco_site');
-        echo '<input type="hidden" name="lpco_header_icon" value="0">';
-        echo '<label><input type="checkbox" name="lpco_header_icon" value="1" ' .
-            checked(get_option('lpco_header_icon', '1'), '1', false) . '> إظهار الأيقونة في ترويسة الموقع بجانب الحساب</label>';
-        submit_button();
-        echo '</form></div>';
-    });
-}, 30);
-
-add_action('admin_init', function () {
-    register_setting('lpco_site', 'lpco_header_icon', [
-        'type' => 'string', 'default' => '1',
-        'sanitize_callback' => static function ($value) { return $value === '1' ? '1' : '0'; },
-    ]);
-});
-
-add_action('wp_enqueue_scripts', function () {
-    if (!get_option('lpco_header_icon', '1')) return;
+function lpco_site_directory_id() {
     $id = absint(get_option('lpco2_pages', [])['services'] ?? 0);
-    if (!$id || get_post_status($id) !== 'publish') return;
-    $url = wp_validate_redirect(get_permalink($id), '');
-    if (!$url || wp_parse_url($url, PHP_URL_HOST) !== wp_parse_url(home_url(), PHP_URL_HOST)) return;
-    wp_enqueue_style('lpco-header', plugins_url('assets/header.css', LPCO_SERVICES_FILE), [], LPCO_SERVICES_VERSION);
-    wp_enqueue_script('lpco-header', plugins_url('assets/header.js', LPCO_SERVICES_FILE), [], LPCO_SERVICES_VERSION, true);
-    add_action('wp_footer', static function () use ($url) {
-        $label = lpco_site_text('خدمات الزبائن', 'Customer Services');
-        ?>
-        <template id="lpco-service-link">
-            <a class="lpco-service-link" href="<?php echo esc_url($url); ?>" aria-label="<?php echo esc_attr($label); ?>" title="<?php echo esc_attr($label); ?>">
-                <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M3 13v-2a9 9 0 0 1 18 0v5c0 3-2 5-6 5h-3"/>
-                    <rect x="3" y="11" width="4" height="7" rx="2"/><rect x="17" y="11" width="4" height="7" rx="2"/>
-                </svg>
-            </a>
-        </template>
-        <?php
-    }, 5);
+    return $id && get_post_type($id) === 'page' && get_post_status($id) === 'publish' ? $id : 0;
+}
+
+function lpco_site_menu_label() {
+    return lpco_site_text('خدمات الزبائن', 'Customer Services');
+}
+
+// Use the theme's walker and the original page. Never insert menu rows in the database.
+add_filter('wp_nav_menu_objects', function ($items, $args) {
+    $location = $args->theme_location ?? '';
+    if (!in_array($location, ['menu_1', 'menu_mobile', 'primary', 'mobile'], true)
+        && !(!$location && ($args->fallback_cb ?? '') === 'blocksy_main_menu_fallback')) return $items;
+    $id = lpco_site_directory_id();
+    if (!$id) return $items;
+    $url = get_permalink($id);
+    $found = false;
+    foreach ($items as $index => $item) {
+        if (!(($item->object === 'page' && (int) $item->object_id === $id)
+            || untrailingslashit($item->url) === untrailingslashit($url))) continue;
+        if ($found) {
+            unset($items[$index]);
+            continue;
+        }
+        $items[$index] = clone $item;
+        $items[$index]->title = lpco_site_menu_label();
+        $items[$index]->url = $url;
+        $items[$index]->menu_item_parent = 0;
+        $found = true;
+    }
+    if (!$found) {
+        $item = wp_setup_nav_menu_item(get_post($id));
+        $item->ID = -$id;
+        $item->db_id = 0;
+        $item->menu_item_parent = 0;
+        $item->title = lpco_site_menu_label();
+        $item->url = $url;
+        $item->classes = ['menu-item', 'menu-item-type-post_type', 'menu-item-object-page'];
+        $item->current = is_page($id);
+        if ($item->current) $item->classes[] = 'current-menu-item';
+        $items[] = $item;
+    }
+    return $items;
+}, 20, 2);
+
+// Blocksy falls back to a page list when no menu is assigned.
+add_filter('wp_list_pages', function ($html, $args) {
+    if (empty($args['blocksy_advanced_item'])) return $html;
+    $id = lpco_site_directory_id();
+    if (!$id) return $html;
+    $label = esc_html(lpco_site_menu_label());
+    $url = esc_url(get_permalink($id));
+    $pattern = '~(<a\b[^>]*\bhref=["\x27]' . preg_quote($url, '~') . '["\x27][^>]*>).*?(</a>)~is';
+    if (preg_match($pattern, $html)) return preg_replace($pattern, '$1' . $label . '$2', $html, 1);
+    return $html . '<li class="page_item"><a class="ct-menu-link" href="' . $url . '">' . $label . '</a></li>';
+}, 10, 2);
+
+function lpco_site_current_key() {
+    if (!is_page()) return false;
+    return array_search(get_queried_object_id(), array_map('absint', (array) get_option('lpco2_pages', [])), true);
+}
+
+add_filter('body_class', function ($classes) {
+    if (lpco_site_current_key() !== false) $classes[] = 'lpco-service-screen';
+    return $classes;
 });
+
+function lpco_site_welcome() {
+    $name = trim((string) get_user_meta(get_current_user_id(), 'billing_company', true));
+    $hello = lpco_site_text('مرحباً بكم', 'Welcome');
+    if ($name !== '') $hello .= lpco_site_text('، ', ', ') . $name;
+    return '<div class="lpco-welcome"><strong>' . esc_html($hello) . '</strong><span>' .
+        esc_html(lpco_site_text('يسعدنا تقديم الخدمات التي تلبي احتياجاتكم', 'We are happy to offer services that meet your needs')) .
+        '</span></div>';
+}
+
+function lpco_site_toolbar($key) {
+    $root = $key === 'services';
+    $title = $root ? lpco_site_text('مركز الخدمات', 'Service Center') : (lpco4_config()[$key]['title'] ?? '');
+    if ($title === 'الشكاوى والمقترحات') $title = 'الشكاوي والمقترحات';
+    $back = $root ? home_url('/') : lpco2_url('services');
+    return '<div class="lpco-toolbar"><a href="' . esc_url($back) . '" aria-label="' .
+        esc_attr(lpco_site_text('رجوع', 'Back')) . '"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg></a><h1>' .
+        esc_html($title) . '</h1></div>';
+}
 
 // Keep the app's JWT URLs unchanged. Browser requests also need the WP REST cookie nonce.
 function lpco_site_asset_url($uuid, $download = false) {
@@ -83,3 +127,26 @@ add_filter('rest_request_before_callbacks', function ($response, $handler, $requ
     }
     return $response;
 }, 10, 3);
+
+// Match Flutter's _balancedServiceTitle: split at the closest word boundary to the middle.
+function lpco_site_card_title($title) {
+    $words = preg_split('/\s+/u', trim($title), -1, PREG_SPLIT_NO_EMPTY);
+    if (!$words || count($words) < 2) return esc_html(trim($title));
+    $lengths = array_map(static function ($word) {
+        return preg_match_all('/./us', $word);
+    }, $words);
+    $total = array_sum($lengths) + count($words) - 1;
+    $best = $total;
+    $left = 0;
+    $at = 1;
+    for ($i = 1; $i < count($words); $i++) {
+        $left += $lengths[$i - 1] + ($i > 1 ? 1 : 0);
+        $delta = abs(2 * $left + 1 - $total);
+        if ($delta < $best) {
+            $best = $delta;
+            $at = $i;
+        }
+    }
+    return esc_html(implode(' ', array_slice($words, 0, $at))) . "\n" .
+        esc_html(implode(' ', array_slice($words, $at)));
+}
