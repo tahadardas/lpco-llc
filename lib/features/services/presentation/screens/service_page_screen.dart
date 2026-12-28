@@ -20,6 +20,7 @@ import 'package:lpco_llc/features/services/data/models/service_page_model.dart';
 import 'package:lpco_llc/features/services/data/repositories/services_repository.dart';
 import 'package:lpco_llc/features/services/presentation/widgets/service_pdf_viewer.dart';
 import 'package:lpco_llc/features/services/presentation/widgets/service_pdf_print.dart';
+import 'service_title.dart';
 
 class ServicePageScreen extends StatefulWidget {
   final String serviceKey;
@@ -85,7 +86,7 @@ class _ServicePageScreenState extends State<ServicePageScreen> {
             backgroundColor: const Color(0xFFF7F8FA),
             appBar: BrandAppBar(
               title: widget.summary?.title.trim().isNotEmpty == true
-                  ? widget.summary!.title
+                  ? serviceDisplayTitle(widget.summary!.title)
                   : 'الخدمة',
               showBack: true,
               onBack: () => context.pop(),
@@ -107,7 +108,7 @@ class _ServicePageScreenState extends State<ServicePageScreen> {
             final page = Scaffold(
               backgroundColor: const Color(0xFFF7F8FA),
               appBar: BrandAppBar(
-                title: title.isEmpty ? 'الخدمة' : title,
+                title: title.isEmpty ? 'الخدمة' : serviceDisplayTitle(title),
                 showBack: true,
                 onBack: () => context.pop(),
               ),

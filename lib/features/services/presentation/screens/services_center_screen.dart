@@ -11,6 +11,7 @@ import 'package:lpco_llc/features/auth/data/models/user_model.dart';
 import 'package:lpco_llc/features/auth/presentation/cubit/auth_cubit.dart';
 import 'package:lpco_llc/features/services/data/models/service_page_model.dart';
 import 'package:lpco_llc/features/services/data/repositories/services_repository.dart';
+import 'service_title.dart';
 
 String _balancedServiceTitle(String value) {
   final normalized = value.trim().replaceAll(RegExp(r'\s+'), ' ');
@@ -355,12 +356,13 @@ class _ServiceCardState extends State<_ServiceCard>
 
   Widget _buildCard() {
     final page = widget.page;
-    final displayTitle = _balancedServiceTitle(page.title);
+    final serviceTitle = serviceDisplayTitle(page.title);
+    final displayTitle = _balancedServiceTitle(serviceTitle);
     return Semantics(
       button: true,
       label: page.offerEffectsActive
-          ? '${page.title}، ${page.highlightLabel.isEmpty ? 'عرض جديد' : page.highlightLabel}'
-          : page.title,
+          ? '${serviceTitle}، ${page.highlightLabel.isEmpty ? 'عرض جديد' : page.highlightLabel}'
+          : serviceTitle,
       child: Material(
         color: Colors.white,
         shape: RoundedRectangleBorder(
@@ -423,12 +425,16 @@ class _ServiceCardState extends State<_ServiceCard>
                     child: Text(
                       displayTitle,
                       maxLines: 2,
+                      textHeightBehavior: const TextHeightBehavior(
+                        applyHeightToFirstAscent: false,
+                        applyHeightToLastDescent: false,
+                      ),
                       softWrap: true,
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: const Color(0xFF222936),
                         fontSize: widget.titleSize,
-                        height: 1.3,
+                        height: displayTitle.contains('\n') ? 1.5 : 1.3,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
