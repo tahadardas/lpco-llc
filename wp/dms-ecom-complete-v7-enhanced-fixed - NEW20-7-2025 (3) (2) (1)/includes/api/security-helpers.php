@@ -165,6 +165,10 @@ function lpco_dms_guest_cache_get($key) {
 if (!function_exists('lpco_dms_guest_cache_set')) {
 function lpco_dms_guest_cache_set($key, $value, $ttl = 300) {
     if ($key) {
+        // Product pages: the key changes with every catalogue change, so they can be kept longer.
+        if (strpos((string) $key, '_products_plus_guest_') !== false) {
+            $ttl = max((int) $ttl, 3600);
+        }
         wp_cache_set($key, $value, 'dms_api', $ttl);
         set_transient($key, $value, $ttl);
     }
@@ -221,7 +225,7 @@ function lpco_dms_auth_cache_get($key) {
 
 if (!function_exists('lpco_dms_auth_cache_set')) {
 function lpco_dms_auth_cache_set($key, $value) {
-    lpco_dms_api_cache_set($key, $value, strpos((string) $key, '_shared_') !== false ? 600 : 120);
+    lpco_dms_api_cache_set($key, $value, strpos((string) $key, '_shared_') !== false ? 3600 : 120);
 }
 }
 

@@ -24,6 +24,31 @@ add_action('init', static function () {
 
 add_action(LPCO_THUMBS_HOOK, 'lpco_thumbs_run');
 
+/**
+ * Showing an image can make WooCommerce rebuild its shop thumbnail, and with image sizes switched off that
+ * rewrite drops the other sizes from the record. Keep every size of the same picture whose file still exists.
+ */
+add_filter('wp_update_attachment_metadata', static function ($data, $id) {
+    $old = wp_get_attachment_metadata($id, true);
+    if (!is_array($data) || empty($old['sizes'])) {
+        return $data;
+    }
+    foreach (array('file', 'width', 'height') as $key) {
+        if (($data[$key] ?? null) !== ($old[$key] ?? null)) {
+            return $data;
+        }
+    }
+
+    $file = get_attached_file($id);
+    foreach ($old['sizes'] as $name => $size) {
+        if (!isset($data['sizes'][$name]) && $file && !empty($size['file']) && is_file(dirname($file) . '/' . $size['file'])) {
+            $data['sizes'][$name] = $size;
+        }
+    }
+
+    return $data;
+}, 999, 2);
+
 /** Image ids of published products that have no 768px size and were not handled yet. */
 function lpco_thumbs_pending() {
     global $wpdb;
