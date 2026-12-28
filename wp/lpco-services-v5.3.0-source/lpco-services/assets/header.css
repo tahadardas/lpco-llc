@@ -1,0 +1,7 @@
+#header a.lpco-service-link, header.ct-header a.lpco-service-link {
+  display:inline-flex; align-items:center; justify-content:center;
+  flex:0 0 32px; width:32px; height:32px; border-radius:50%;
+  color:#b51d32; margin-inline:3px; transition:background-color .15s;
+}
+.lpco-service-link:hover, .lpco-service-link:focus-visible { background:#b51d3212 }
+.lpco-service-link:focus-visible { outline:2px solid currentColor; outline-offset:1px }

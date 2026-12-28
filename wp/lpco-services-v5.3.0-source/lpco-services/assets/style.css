@@ -37,3 +37,7 @@ body .lpco4 nav.lpco45-grid>a{grid-column:auto!important;grid-row:auto!important
 @keyframes lpco52-page-sparkles{0%,100%{opacity:.35;transform:translateX(-8px) scale(.92)}50%{opacity:1;transform:translateX(8px) scale(1.05)}}
 @keyframes lpco52-card-breathe{0%,100%{box-shadow:0 4px 14px #f2c94c18}50%{box-shadow:0 7px 24px #f2c94c44}}
 @media(prefers-reduced-motion:reduce){.lpco52-offers-page-active:before,.lpco52-offers-page-active:after,.lpco52-offers-page-active .lpco45-card{animation:none}}
+
+/* Keep long service names within their column in both writing directions. */
+.lpco4 nav.lpco45-grid strong { line-height:1.55; overflow-wrap:anywhere; max-width:100%; unicode-bidi:plaintext }
+.lpco4 nav.lpco45-grid > a:focus-visible { outline:2px solid #b51d32; outline-offset:2px }

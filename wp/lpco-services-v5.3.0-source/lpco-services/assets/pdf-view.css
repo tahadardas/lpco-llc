@@ -1,1 +1,7 @@
 .lpco42-pdf{display:block;width:100%;max-width:680px;margin:24px auto;text-align:center;background:transparent;border:0;padding:0;box-shadow:none;overflow:visible}.lpco42-pages,.lpco42-sheet{display:block;width:100%;overflow:visible;background:transparent;border:0;box-shadow:none;padding:0}.lpco42-sheet{margin:0 auto 18px}.lpco42-sheet canvas{display:block;width:100%!important;height:auto!important;max-width:100%;margin:0 auto;border:0;box-shadow:none}.lpco42-status{display:block;font-size:13px;color:#666;margin:10px 0}.lpco42-status:empty{display:none}.lpco42-download{display:inline-block;background:#a52a3a;color:#fff!important;padding:10px 22px;border-radius:8px;text-decoration:none!important;margin:8px auto;font-weight:600}.lpco42-download:focus-visible{outline:2px solid #a52a3a;outline-offset:3px}
+.lpco42-pages { max-height:72vh; overflow:auto; overscroll-behavior:contain; direction:ltr; scrollbar-gutter:stable; }
+.lpco42-pages .lpco42-sheet { width:var(--lpco-zoom,100%); max-width:none; }
+.lpco42-tools { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; margin-block:8px }
+.lpco42-tools button,.lpco42-tools .lpco42-download { margin:0; padding:8px 12px; min-height:38px; color:white; background:#b51d32; border:0; border-radius:8px; font:inherit; cursor:pointer }
+.lpco42-tools button:disabled { opacity:.45; cursor:default }
+.lpco42-tools output { min-width:5ch }
