@@ -9,6 +9,30 @@ import 'package:lpco_llc/features/services/data/repositories/services_repository
 import 'package:lpco_llc/features/services/presentation/screens/service_page_screen.dart';
 
 void main() {
+  testWidgets('empty quality page keeps its title without a placeholder', (
+    tester,
+  ) async {
+    final page = ServicePageDetails.fromJson({
+      'key': 'quality',
+      'title': 'ضمان الجودة',
+      'content': <String, dynamic>{},
+    });
+    await tester.pumpWidget(
+      BlocProvider<AuthCubit>.value(
+        value: _FakeAuthCubit(),
+        child: MaterialApp(
+          home: ServicePageScreen(
+            serviceKey: 'quality',
+            initialPage: Future<ServicePageDetails>.value(page),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('ضمان الجودة'), findsOneWidget);
+    expect(find.text('لا يوجد محتوى منشور حالياً.'), findsNothing);
+  });
+
   testWidgets('dynamic service page renders WordPress content and cards', (
     tester,
   ) async {

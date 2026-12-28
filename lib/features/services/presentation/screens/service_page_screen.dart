@@ -527,7 +527,8 @@ class _ServicePageBody extends StatelessWidget {
             const SizedBox(height: 18),
             ServiceFeedbackFormView(form: content.form, repository: repository),
           ],
-          if (pageHtml.isEmpty &&
+          if (page.key != 'quality' &&
+              pageHtml.isEmpty &&
               introHtml.isEmpty &&
               protectedImages.isEmpty &&
               pdfs.isEmpty &&
