@@ -180,7 +180,36 @@ function lpco_dms_auth_cache_key($prefix, $request, $user_id, $group, $currency)
         sanitize_key((string) $currency)
     );
 
-    return lpco_dms_build_api_cache_key($prefix, $request, $scope, 'catalog');
+    $shared = lpco_dms_shared_cache_scope($prefix, $user_id, $group, $currency);
+
+    return lpco_dms_build_api_cache_key($prefix, $request, $shared !== '' ? $shared : $scope, 'catalog');
+}
+}
+
+/**
+ * Product lists depend on the price group, the currency and the account's state, not on who is asking.
+ * Accounts that match on all of them share one cache entry. Shop managers keep their own.
+ */
+if (!function_exists('lpco_dms_shared_cache_scope')) {
+function lpco_dms_shared_cache_scope($prefix, $user_id, $group, $currency) {
+    if (!in_array($prefix, array('products', 'products_plus'), true)) {
+        return '';
+    }
+    $user = get_userdata(absint($user_id));
+    if (!$user || user_can($user, 'manage_woocommerce') || user_can($user, 'manage_options')) {
+        return '';
+    }
+    $roles = array_values((array) $user->roles);
+    sort($roles);
+
+    return 'shared_' . md5(wp_json_encode(array(
+        (string) $group,
+        (string) $currency,
+        (string) get_user_meta($user->ID, 'dms_user_group', true),
+        (string) get_user_meta($user->ID, 'dms_user_currency', true),
+        (string) get_user_meta($user->ID, 'dms_account_status', true),
+        $roles,
+    )));
 }
 }
 
@@ -192,7 +221,7 @@ function lpco_dms_auth_cache_get($key) {
 
 if (!function_exists('lpco_dms_auth_cache_set')) {
 function lpco_dms_auth_cache_set($key, $value) {
-    lpco_dms_api_cache_set($key, $value, 120);
+    lpco_dms_api_cache_set($key, $value, strpos((string) $key, '_shared_') !== false ? 600 : 120);
 }
 }
 
