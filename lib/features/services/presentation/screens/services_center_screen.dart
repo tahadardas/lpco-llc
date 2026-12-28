@@ -361,7 +361,7 @@ class _ServiceCardState extends State<_ServiceCard>
     return Semantics(
       button: true,
       label: page.offerEffectsActive
-          ? '${serviceTitle}، ${page.highlightLabel.isEmpty ? 'عرض جديد' : page.highlightLabel}'
+          ? '$serviceTitle، ${page.highlightLabel.isEmpty ? 'عرض جديد' : page.highlightLabel}'
           : serviceTitle,
       child: Material(
         color: Colors.white,
