@@ -80,7 +80,7 @@ class DioClient {
         connectTimeout: const Duration(seconds: 8),
         receiveTimeout: const Duration(seconds: 15),
         sendTimeout: const Duration(seconds: 15),
-        headers: {'Accept': 'application/json', 'User-Agent': _appUserAgent()},
+        headers: {'Accept': 'application/json', if (!kIsWeb) 'User-Agent': _appUserAgent()},
       ),
     );
 

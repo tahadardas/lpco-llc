@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:dio_cache_interceptor/dio_cache_interceptor.dart';
 import 'package:lpco_llc/core/config/app_config.dart';
 import 'package:lpco_llc/core/network/api_contract.dart';
@@ -36,18 +37,28 @@ class AuthRepository {
            productRepository ??
            ProductRepository(dioClient: client ?? DioClient());
 
+  // The browser's connection timeout includes the wait for response headers.
+  Options _loginOptions(Options options) => kIsWeb
+      ? options.copyWith(
+          connectTimeout: const Duration(seconds: 20),
+          receiveTimeout: const Duration(seconds: 20),
+        )
+      : options;
+
   Future<UserModel> login(String username, String password) async {
     try {
       final normalizedUsername = username.trim();
       final response = await _dio.post(
         '${AppConfig.jwtApiBase}/token',
-        options: _client
-            .buildOptions(
-              skipAuth: true,
-              skipDeviceToken: true,
-              cachePolicy: CachePolicy.noCache,
-            )
-            .copyWith(contentType: Headers.formUrlEncodedContentType),
+        options: _loginOptions(
+          _client
+              .buildOptions(
+                skipAuth: true,
+                skipDeviceToken: true,
+                cachePolicy: CachePolicy.noCache,
+              )
+              .copyWith(contentType: Headers.formUrlEncodedContentType),
+        ),
         data: {'username': normalizedUsername, 'password': password},
       );
 
@@ -79,24 +90,49 @@ class AuthRepository {
       throw Exception('Login failed');
     } on DioException catch (e) {
       final status = e.response?.statusCode;
-      final path = e.requestOptions.path;
-      if (status == 403 && path.contains('/token')) {
-        final serverMessage = ApiContract.extractErrorMessage(e.response?.data);
+      final profile = e.requestOptions.uri.path.contains('/dms/v1/user/');
+      final stage = profile ? 'تحميل بيانات الحساب' : 'تسجيل الدخول';
+      final body = e.response?.data;
+      final code = body is Map ? body['code']?.toString() ?? '' : '';
+      if (e.type == DioExceptionType.connectionTimeout ||
+          e.type == DioExceptionType.receiveTimeout ||
+          e.type == DioExceptionType.sendTimeout) {
         throw Exception(
-          serverMessage.trim().isEmpty
-              ? 'فشل تسجيل الدخول. تحقق من اسم المستخدم أو البريد الإلكتروني وكلمة المرور.'
-              : serverMessage,
+          'انتهت مهلة الاتصال أثناء $stage. أعد المحاولة لاحقًا.',
         );
       }
-      if (status == 403 && path.contains('/dms/v1/user/')) {
-        final serverMessage = ApiContract.extractErrorMessage(e.response?.data);
+      if (status == 429) {
         throw Exception(
-          TextSanitizer.fix(
-            'تم تسجيل الدخول لكن تعذر تحميل بيانات الحساب: $serverMessage',
-          ),
+          'طلبات كثيرة أثناء $stage. انتظر قليلًا قبل إعادة المحاولة.',
         );
       }
-      throw Exception(ApiContract.extractErrorMessage(e.response?.data));
+      if (!profile &&
+          (code.contains('invalid_username') ||
+              code.contains('incorrect_password') ||
+              code.contains('invalid_email'))) {
+        throw Exception(
+          'تحقق من اسم المستخدم أو البريد الإلكتروني وكلمة المرور.',
+        );
+      }
+      if (status == 401 || status == 403) {
+        throw Exception(
+          profile
+              ? 'رفض الخادم تحميل بيانات الحساب بعد تسجيل الدخول ($status).'
+              : 'رفض الخادم طلب تسجيل الدخول ($status). تحقق من بيانات الدخول.',
+        );
+      }
+      if (status != null) {
+        throw Exception('تعذر $stage. رمز استجابة الخادم ($status).');
+      }
+      if (e.error is FormatException) {
+        throw Exception('وصل رد غير صالح من الخادم أثناء $stage.');
+      }
+      if (e.type == DioExceptionType.cancel) {
+        throw Exception('أُلغي طلب $stage. أعد المحاولة.');
+      }
+      throw Exception(
+        'تعذر الاتصال بالخادم أثناء $stage. تحقق من اتصال الإنترنت.',
+      );
     }
   }
 
@@ -106,19 +142,21 @@ class AuthRepository {
       '/dms/v1/user/$userId',
       options: normalizedToken.isEmpty
           ? null
-          : _client
-                .buildNoCacheOptions(
-                  skipAuth: true,
-                  skipDeviceToken: true,
-                  extra: const <String, dynamic>{
-                    'allowExplicitAuthorization': true,
-                  },
-                )
-                .copyWith(
-                  headers: <String, dynamic>{
-                    'Authorization': 'Bearer $normalizedToken',
-                  },
-                ),
+          : _loginOptions(
+              _client
+                  .buildNoCacheOptions(
+                    skipAuth: true,
+                    skipDeviceToken: true,
+                    extra: const <String, dynamic>{
+                      'allowExplicitAuthorization': true,
+                    },
+                  )
+                  .copyWith(
+                    headers: <String, dynamic>{
+                      'Authorization': 'Bearer $normalizedToken',
+                    },
+                  ),
+            ),
     );
     final json = ApiContract.expectMap(
       response.data,
