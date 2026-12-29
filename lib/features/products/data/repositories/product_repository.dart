@@ -240,6 +240,7 @@ class ProductRepository {
     final previous = _storageService.readSyncMeta(metaKey);
     var cursor = _intFrom(previous?['cursor']) ?? 0;
     var pageCount = 0;
+    var applied = 0;
 
     try {
       while (pageCount < 200) {
@@ -292,12 +293,14 @@ class ProductRepository {
           upserts: upserts,
           deletedIds: deletedIds,
         );
+        applied += upserts.length + deletedIds.length;
 
         final nextCursor = _intFrom(map['next_cursor']) ?? cursor;
         final hasMore = map['has_more'] == true;
         await _storageService.saveSyncMeta(metaKey, <String, dynamic>{
           'cursor': nextCursor,
           'catalog_revision': hasMore ? '' : expectedRevision,
+          'applied': applied,
           'synced_at': DateTime.now().toUtc().toIso8601String(),
         });
         pageCount++;
@@ -1735,12 +1738,27 @@ class ProductRepository {
       final hasLocalProducts = _catalogLocalStore
           .getProducts(scope: scope, page: 1, perPage: 1)
           .isNotEmpty;
+      final changesKey = 'catalog_changes::$scope';
+      final fullKey = 'catalog_full_sync::$scope';
+      final before = _storageService.readSyncMeta(changesKey)?['synced_at'];
       final revisionChanged = await syncCatalogRevision(guest: guest);
+      final changes = _storageService.readSyncMeta(changesKey);
       if (shouldRunFullCatalogSync(
         revisionChanged: revisionChanged,
         hasLocalProducts: hasLocalProducts,
+        coveredByChanges: changesCoverRevision(
+          changes: changes,
+          previousSyncedAt: before,
+          lastFullSyncAt: _storageService.readSyncMeta(
+            fullKey,
+          )?['completed_at'],
+          now: DateTime.now().toUtc(),
+        ),
       )) {
         await _syncAllProductPages(scope: scope, guest: guest);
+        await _storageService.saveSyncMeta(fullKey, <String, dynamic>{
+          'completed_at': DateTime.now().toUtc().toIso8601String(),
+        });
       }
     } catch (e) {
       if (kDebugMode) {
@@ -1943,8 +1961,30 @@ class ProductRepository {
   static bool shouldRunFullCatalogSync({
     required bool revisionChanged,
     required bool hasLocalProducts,
+    bool coveredByChanges = false,
   }) {
-    return revisionChanged || !hasLocalProducts;
+    return !hasLocalProducts || (revisionChanged && !coveredByChanges);
+  }
+
+  /// Whether the change feed just brought the local catalogue up to date, so
+  /// downloading every page again is unnecessary. Some server edits are not in
+  /// the feed, hence a full download is still made once a day.
+  static bool changesCoverRevision({
+    required Map<String, dynamic>? changes,
+    required Object? previousSyncedAt,
+    required Object? lastFullSyncAt,
+    required DateTime now,
+  }) {
+    if (changes == null || changes['synced_at'] == previousSyncedAt) {
+      return false;
+    }
+    final complete = (changes['catalog_revision'] ?? '').toString().isNotEmpty;
+    final applied = int.tryParse('${changes['applied'] ?? 0}') ?? 0;
+    final lastFull = DateTime.tryParse('${lastFullSyncAt ?? ''}');
+    return complete &&
+        applied > 0 &&
+        lastFull != null &&
+        now.difference(lastFull) < const Duration(hours: 24);
   }
 
   List<ProductModel> _loadProductsFromLocal({
