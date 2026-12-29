@@ -378,6 +378,43 @@ void main() {
       ),
       isTrue,
     );
+    expect(
+      ProductRepository.shouldRunFullCatalogSync(
+        revisionChanged: true,
+        hasLocalProducts: true,
+        coveredByChanges: true,
+      ),
+      isFalse,
+    );
+  });
+
+  test('the change feed replaces a full download only when it is reliable', () {
+    final now = DateTime.utc(2026, 12, 29, 12);
+    bool covers({
+      String revision = '5',
+      int applied = 1,
+      String syncedAt = 'new',
+      Object? lastFull = '2026-12-29T01:00:00Z',
+    }) => ProductRepository.changesCoverRevision(
+      changes: <String, dynamic>{
+        'catalog_revision': revision,
+        'applied': applied,
+        'synced_at': syncedAt,
+      },
+      previousSyncedAt: 'old',
+      lastFullSyncAt: lastFull,
+      now: now,
+    );
+
+    expect(covers(), isTrue);
+    // Nothing was listed, yet the catalogue revision moved.
+    expect(covers(applied: 0), isFalse);
+    // The feed stopped half way, or did not run at all.
+    expect(covers(revision: ''), isFalse);
+    expect(covers(syncedAt: 'old'), isFalse);
+    // No full download yet, or the last one is more than a day old.
+    expect(covers(lastFull: null), isFalse);
+    expect(covers(lastFull: '2026-12-28T11:00:00Z'), isFalse);
   });
 }
 
