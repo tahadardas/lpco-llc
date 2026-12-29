@@ -4,6 +4,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lpco_llc/app/router/app_router.dart';
 import 'package:lpco_llc/app/router/app_routes.dart';
+import 'package:lpco_llc/core/widgets/services_icon.dart';
+import 'package:lpco_llc/core/widgets/lpco_logo.dart';
+import 'package:lpco_llc/core/theme/app_theme.dart';
+import 'package:lpco_llc/features/home/presentation/screens/home_screen.dart';
 import 'package:lpco_llc/features/auth/data/models/user_model.dart';
 import 'package:lpco_llc/features/auth/presentation/cubit/auth_cubit.dart';
 import 'package:lpco_llc/features/cart/presentation/cubit/cart_cubit.dart';
@@ -33,6 +37,7 @@ void main() {
         tester.view.physicalSize = Size(rtl ? 320 : 1024, 780);
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
+        var scans = 0;
         final auth = _Auth();
         final cart = _Cart();
         final shell = AppRouter.router.configuration.routes
@@ -48,11 +53,24 @@ void main() {
                     routes: [
                       GoRoute(
                         path: (branch.routes.first as GoRoute).path,
-                        builder: (_, state) =>
+                        builder: (context, state) =>
                             state.uri.path == AppRoutePaths.services
                             ? ServicesCenterScreen(
                                 initialDirectory: Future.value(
                                   const ServiceDirectory(columns: 3, pages: []),
+                                ),
+                              )
+                            : state.uri.path == AppRoutePaths.home
+                            ? TickerMode(
+                                enabled: false,
+                                child: Scaffold(
+                                  appBar: homeAppBar(
+                                    context,
+                                    onScan: () => scans++,
+                                    notifications: const Icon(
+                                      Icons.notifications_active_rounded,
+                                    ),
+                                  ),
                                 ),
                               )
                             : const SizedBox.shrink(),
@@ -130,7 +148,12 @@ void main() {
         router.go(target!);
         await tester.pumpAndSettle();
         expect(find.byType(ServicesCenterScreen), findsOneWidget);
-        expect(find.byIcon(Icons.headset_mic_rounded), findsOneWidget);
+        expect(
+          find.byWidgetPredicate(
+            (w) => w is ServicesIcon && w.color == AppTheme.primaryColor,
+          ),
+          findsOneWidget,
+        );
         await tester.tap(find.byIcon(Icons.arrow_back_rounded));
         await tester.pumpAndSettle();
         expect(
@@ -140,7 +163,23 @@ void main() {
         for (final width in [320.0, 375.0, 430.0, 768.0, 1024.0]) {
           tester.view.physicalSize = Size(width, 780);
           await tester.pumpAndSettle();
-          for (final index in [3, 4, 5, 0, 1, 2]) {
+          router.go(AppRoutePaths.home);
+          await tester.pumpAndSettle();
+          final top = find.byTooltip(labels[4].replaceAll('\n', ' '));
+          final scan = find.byIcon(Icons.qr_code_scanner_rounded);
+          final logo = tester.getCenter(find.byType(LpcoLogo));
+          expect(logo.dx, closeTo(width / 2, 1));
+          expect(find.byType(ServicesIcon), findsNWidgets(2));
+          final delta = tester.getCenter(top).dx - tester.getCenter(scan).dx;
+          expect(rtl ? delta : -delta, greaterThanOrEqualTo(28));
+          final before = scans;
+          await tester.tap(scan);
+          expect(scans, before + 1);
+          await tester.tap(top);
+          await tester.pumpAndSettle();
+          expect(find.byType(ServicesCenterScreen), findsOneWidget);
+          expect(router.canPop(), isFalse);
+          for (final index in [4, 3, 4, 5, 0, 1, 2]) {
             await tester.tap(find.text(labels[index]));
             await tester.pumpAndSettle();
             expect(
@@ -151,7 +190,12 @@ void main() {
               expect(find.byIcon(Icons.shopping_bag_rounded), findsOneWidget);
             }
             if (index == 4) {
-              expect(find.byIcon(Icons.headset_mic_rounded), findsOneWidget);
+              expect(
+                find.byWidgetPredicate(
+                  (w) => w is ServicesIcon && w.color == AppTheme.primaryColor,
+                ),
+                findsOneWidget,
+              );
             }
             expect(tester.takeException(), isNull);
           }

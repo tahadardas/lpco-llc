@@ -10,6 +10,7 @@ import 'package:lpco_llc/core/layout/shell_layout.dart';
 import 'package:lpco_llc/core/theme/app_animations.dart';
 import 'package:lpco_llc/core/theme/app_theme.dart';
 import 'package:lpco_llc/core/utils/text_sanitizer.dart';
+import 'package:lpco_llc/core/widgets/services_icon.dart';
 import 'package:lpco_llc/features/auth/presentation/cubit/auth_cubit.dart';
 import 'package:lpco_llc/features/cart/presentation/cubit/cart_cubit.dart';
 
@@ -51,8 +52,7 @@ class MainShellScreen extends StatefulWidget {
     _ShellItemData.branch(
       label: 'مركز الخدمات',
       englishLabel: 'Service Center',
-      icon: Icons.headset_mic_outlined,
-      activeIcon: Icons.headset_mic_rounded,
+      isServices: true,
       branchIndex: 6,
     ),
     _ShellItemData.branch(
@@ -384,11 +384,17 @@ class _ShellNavItem extends StatelessWidget {
             Stack(
               clipBehavior: Clip.none,
               children: <Widget>[
-                Icon(
-                  selected ? data.activeIcon : data.icon,
-                  size: 21,
-                  color: selected ? activeColor : idleColor,
-                ),
+                if (data.isServices)
+                  ServicesIcon(
+                    size: 21,
+                    color: selected ? activeColor : idleColor,
+                  )
+                else
+                  Icon(
+                    selected ? data.activeIcon : data.icon,
+                    size: 21,
+                    color: selected ? activeColor : idleColor,
+                  ),
                 if (data.isCart)
                   PositionedDirectional(
                     top: -8,
@@ -424,16 +430,18 @@ class _ShellNavItem extends StatelessWidget {
 class _ShellItemData {
   final String label;
   final String englishLabel;
-  final IconData icon;
-  final IconData activeIcon;
+  final IconData? icon;
+  final IconData? activeIcon;
+  final bool isServices;
   final int? branchIndex;
   final bool isCart;
 
   const _ShellItemData.branch({
     required this.label,
     required this.englishLabel,
-    required this.icon,
-    required this.activeIcon,
+    this.icon,
+    this.activeIcon,
+    this.isServices = false,
     required this.branchIndex,
     this.isCart = false,
   });
