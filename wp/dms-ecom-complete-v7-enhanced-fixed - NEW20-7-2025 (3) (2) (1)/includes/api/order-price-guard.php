@@ -45,10 +45,44 @@ function lpco_dms_app_unit($matrix, $group, $currency, $unit_type) {
 }
 
 /**
+ * Lines the store no longer sells: a product that was deleted, trashed or
+ * unpublished, or a variation that is gone or not this product's. Without this
+ * check the order builder drops a deleted line silently, accepts a trashed one,
+ * and replaces a missing variation with its parent.
+ *
+ * @return array<int,array{line_index:int,product_id:int,variation_id:int,code:string}>
+ */
+function lpco_dms_unavailable_lines($line_items) {
+    $unavailable = array();
+    foreach ($line_items as $index => $item) {
+        if (!is_array($item)) continue;
+        $product_id = (int) ($item['product_id'] ?? 0);
+        $variation_id = (int) ($item['variation_id'] ?? ($item['variationId'] ?? 0));
+        $product = $product_id > 0 ? wc_get_product($product_id) : null;
+        $ok = $product && 'publish' === $product->get_status();
+        // Some clients repeat the product id as the variation of a simple product.
+        if ($ok && $variation_id > 0 && $variation_id !== $product_id) {
+            $variation = wc_get_product($variation_id);
+            $ok = $variation && 'publish' === $variation->get_status()
+                && (int) $variation->get_parent_id() === $product_id;
+        }
+        if (!$ok) {
+            $unavailable[] = array('line_index' => $index, 'product_id' => $product_id, 'variation_id' => $variation_id, 'code' => 'product_unavailable');
+        }
+    }
+    return $unavailable;
+}
+
+/**
  * @return array{items:array,group:string,currency:string}|WP_Error
  *         items are the request lines with unit_price and unit_pieces replaced.
  */
 function lpco_dms_apply_server_prices($line_items, $customer_id, $requested_currency = '') {
+    $unavailable = lpco_dms_unavailable_lines($line_items);
+    if ($unavailable) {
+        return new WP_Error('invalid_order_items', 'تحتوي السلة على عناصر غير متاحة للطلب.', array('status' => 400, 'conflicts' => $unavailable));
+    }
+
     $group   = trim((string) get_user_meta($customer_id, 'dms_user_group', true));
     $account = strtolower(trim((string) get_user_meta($customer_id, 'dms_user_currency', true)));
     if ('' === $group) $group = 'default';
@@ -70,7 +104,7 @@ function lpco_dms_apply_server_prices($line_items, $customer_id, $requested_curr
             if (!is_array($item)) continue;
             $product_id = (int) ($item['product_id'] ?? 0);
             $product = $product_id > 0 ? wc_get_product($product_id) : null;
-            if (!$product) continue; // the order builder skips these lines too
+            if (!$product) continue; // non-array or already refused above
 
             $variation_id = (int) ($item['variation_id'] ?? ($item['variationId'] ?? 0));
             if ($variation_id > 0) {
