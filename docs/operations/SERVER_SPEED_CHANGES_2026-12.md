@@ -20,6 +20,9 @@ Read this before deploying any plugin version: a deploy that does not contain th
   app's request form, without `include_gallery`) is stored for guests and the four largest classes of
   confirmed customers. Install in `wp-content/mu-plugins/`; delete the file to disable.
 
+- **`includes/api-endpoints.php`** (published 2026-12-29): the registration and job application limit
+  now counts by the address nginx reports, not by headers the visitor sends.
+
 ## Only on the server (not files in this repository)
 
 - Code snippet "صفحة كاملة": the web search results page shows 24 products per page instead of all of them.

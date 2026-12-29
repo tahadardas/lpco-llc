@@ -220,14 +220,18 @@ add_action('wp_mail_failed', function ($error) {
  */
 if (!function_exists('dms_ecom_get_client_ip')) {
 function dms_ecom_get_client_ip() {
-    $ip_keys = array('HTTP_CLIENT_IP', 'HTTP_X_FORWARDED_FOR', 'REMOTE_ADDR');
-    foreach ($ip_keys as $key) {
-        if (!empty($_SERVER[$key])) {
-            $raw = explode(',', $_SERVER[$key]);
-            return sanitize_text_field(trim($raw[0]));
+    // Client-IP and X-Forwarded-For are chosen by the visitor, so they are not read here.
+    // REMOTE_ADDR is the visitor (nginx real_ip). If it is still the local proxy,
+    // X-Real-IP holds the visitor: the public nginx server always overwrites it.
+    $ip = isset($_SERVER['REMOTE_ADDR']) ? trim($_SERVER['REMOTE_ADDR']) : '';
+    $is_public = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
+    if (!$is_public && !empty($_SERVER['HTTP_X_REAL_IP'])) {
+        $real = trim($_SERVER['HTTP_X_REAL_IP']);
+        if (filter_var($real, FILTER_VALIDATE_IP)) {
+            return $real;
         }
     }
-    return '';
+    return filter_var($ip, FILTER_VALIDATE_IP) ? $ip : '';
 }
 }
 
