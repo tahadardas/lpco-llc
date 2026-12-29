@@ -705,11 +705,11 @@ function lpco_acl_render_item_preview($page_key, $item) {
     if ($type === 'text') {
         echo wp_kses_post($item['body']);
     } elseif ($type === 'image' && !empty($item['asset_uuid'])) {
-        echo '<img src="' . esc_url(lpco_acl_asset_url($item['asset_uuid'])) . '" alt="' . esc_attr($item['title']) . '">';
+        echo '<img src="' . esc_url(lpco_site_asset_url($item['asset_uuid'])) . '" alt="' . esc_attr($item['title']) . '">';
     } elseif ($type === 'pdf' && !empty($item['asset_uuid'])) {
-        echo '<iframe src="' . esc_url(lpco_acl_asset_url($item['asset_uuid'])) . '" title="' . esc_attr($item['title']) . '"></iframe>';
+        echo '<iframe src="' . esc_url(lpco_site_asset_url($item['asset_uuid'])) . '" title="' . esc_attr($item['title']) . '"></iframe>';
     } elseif (in_array($type, array('word', 'file'), true) && !empty($item['asset_uuid'])) {
-        echo '<p>يمكن معاينة هذا النوع بعد تنزيله.</p><a class="button button-primary" href="' . esc_url(lpco_acl_asset_url($item['asset_uuid'], true)) . '">تحميل الملف</a>';
+        echo '<p>يمكن معاينة هذا النوع بعد تنزيله.</p><a class="button button-primary" href="' . esc_url(lpco_site_asset_url($item['asset_uuid'], true)) . '">تحميل الملف</a>';
     } elseif ($type === 'link' || $type === 'card') {
         echo wpautop(wp_kses_post($item['body']));
         if (!empty($item['external_url'])) {
@@ -897,9 +897,12 @@ function lpco_acl_render_items_html($page_key) {
         if ($type === 'text') {
             $html .= '<section class="lpco45-section lpco-managed-item"><h3>' . esc_html($item['title']) . '</h3>' . wp_kses_post($item['body']) . '</section>';
         } elseif ($type === 'image' && !empty($item['asset_uuid'])) {
-            $html .= '<section class="lpco45-section lpco-managed-item"><h3>' . esc_html($item['title']) . '</h3><img loading="lazy" src="' . esc_url(lpco_acl_asset_url($item['asset_uuid'])) . '" alt="' . esc_attr($item['title']) . '"></section>';
-        } elseif (in_array($type, array('pdf', 'word', 'file'), true) && !empty($item['asset_uuid'])) {
-            $html .= '<section class="lpco45-section lpco-managed-item"><a class="lpco46-link" href="' . esc_url(lpco_acl_asset_url($item['asset_uuid'], true)) . '">' . esc_html($item['title']) . ' ↓</a></section>';
+            $html .= '<section class="lpco45-section lpco-managed-item"><h3>' . esc_html($item['title']) . '</h3><img loading="lazy" src="' . esc_url(lpco_site_asset_url($item['asset_uuid'])) . '" alt="' . esc_attr($item['title']) . '"></section>';
+        } elseif ($type === 'pdf' && !empty($item['asset_uuid'])) {
+            $html .= '<section class="lpco45-section lpco-managed-item"><h3>' . esc_html($item['title']) . '</h3>' .
+                lpco42_pdf_markup(lpco_site_asset_url($item['asset_uuid']), lpco_site_asset_url($item['asset_uuid'], true)) . '</section>';
+        } elseif (in_array($type, array('word', 'file'), true) && !empty($item['asset_uuid'])) {
+            $html .= '<section class="lpco45-section lpco-managed-item"><a class="lpco46-link" href="' . esc_url(lpco_site_asset_url($item['asset_uuid'], true)) . '">' . esc_html($item['title']) . ' ↓</a></section>';
         } elseif ($type === 'card' || $type === 'link') {
             $html .= '<section class="lpco45-section lpco-managed-item"><div class="lpco45-card"><div><strong>' . esc_html($item['title']) . '</strong>' . wpautop(wp_kses_post($item['body'])) . ($item['external_url'] ? '<a class="lpco46-link" href="' . esc_url($item['external_url']) . '" target="_blank" rel="noopener noreferrer">فتح الرابط ↗</a>' : '') . '</div></div></section>';
         }
@@ -918,7 +921,7 @@ function lpco_acl_can_view_asset($asset_id, $user_id = 0) {
     $tables = lpco_acl_tables();
     $items = $wpdb->get_results($wpdb->prepare("SELECT id, page_key FROM {$tables['items']} WHERE asset_id = %d AND enabled = 1", absint($asset_id)), ARRAY_A);
     foreach ($items as $item) {
-        if (lpco_acl_can_view_page($item['page_key'], $user_id) && lpco_acl_can_view_subject('item', (string) $item['id'], $user_id)) {
+        if (lpco50_public_page($item['page_key']) && lpco_acl_can_view_page($item['page_key'], $user_id) && lpco_acl_can_view_subject('item', (string) $item['id'], $user_id)) {
             return true;
         }
     }
@@ -960,6 +963,16 @@ add_filter('rest_pre_serve_request', function ($served, $result) {
         status_header(404);
         return true;
     }
+    // Discard buffered output (including UTF-8 BOMs from older plugins) before sending exact byte ranges.
+    while (ob_get_level() > 0) {
+        $buffer = ob_get_status();
+        if (!($buffer['flags'] & PHP_OUTPUT_HANDLER_REMOVABLE)) {
+            if ($buffer['flags'] & PHP_OUTPUT_HANDLER_CLEANABLE) ob_clean();
+            break;
+        }
+        if (!ob_end_clean()) break;
+    }
+    if (headers_sent()) return true;
     $size  = (int) filesize($path);
     $start = 0;
     $end   = max(0, $size - 1);
@@ -1031,11 +1044,15 @@ add_action('template_redirect', function () {
     if ($key === false) {
         return;
     }
+    if (!defined('DONOTCACHEPAGE')) define('DONOTCACHEPAGE', true);
+    nocache_headers();
+    header('Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0');
+    header('Vary: Cookie', false);
     if (!get_current_user_id()) {
         auth_redirect();
         exit;
     }
-    if ($key !== 'services' && !lpco_acl_can_view_page($key)) {
+    if ($key !== 'services' && (!lpco50_public_page($key) || !lpco_acl_can_view_page($key))) {
         global $wp_query;
         $wp_query->set_404();
         status_header(404);

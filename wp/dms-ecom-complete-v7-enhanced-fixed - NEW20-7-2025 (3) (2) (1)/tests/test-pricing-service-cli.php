@@ -108,12 +108,21 @@ expect_true(is_wp_error($invalid_unit), 'Unknown unit must fail rather than fall
 
 $invalid_variation = DMS_Pricing_Service::preflight_order_items(array(array(
     'product_id' => 100,
-    'variation_id' => 100,
+    'variation_id' => 999,
     'quantity' => 1,
     'unit_type' => 'piece',
     'unit_price' => 1.5,
 )), $context);
 expect_true(is_wp_error($invalid_variation), 'Invalid variation relationship must fail.');
+
+$repeated_id = DMS_Pricing_Service::preflight_order_items(array(array(
+    'product_id' => 100,
+    'variation_id' => 100,
+    'quantity' => 1,
+    'unit_type' => 'piece',
+    'unit_price' => 1.5,
+)), $context);
+expect_true(!is_wp_error($repeated_id), 'A simple product repeating its own id as the variation is accepted.');
 
 if (!empty($failures)) {
     foreach ($failures as $failure) fwrite(STDERR, "FAIL: {$failure}\n");

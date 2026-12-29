@@ -37,3 +37,48 @@ body .lpco4 nav.lpco45-grid>a{grid-column:auto!important;grid-row:auto!important
 @keyframes lpco52-page-sparkles{0%,100%{opacity:.35;transform:translateX(-8px) scale(.92)}50%{opacity:1;transform:translateX(8px) scale(1.05)}}
 @keyframes lpco52-card-breathe{0%,100%{box-shadow:0 4px 14px #f2c94c18}50%{box-shadow:0 7px 24px #f2c94c44}}
 @media(prefers-reduced-motion:reduce){.lpco52-offers-page-active:before,.lpco52-offers-page-active:after,.lpco52-offers-page-active .lpco45-card{animation:none}}
+
+/* Keep long service names within their column in both writing directions. */
+.lpco4 nav.lpco45-grid strong { line-height:1.55; overflow-wrap:anywhere; max-width:100%; unicode-bidi:plaintext }
+.lpco4 nav.lpco45-grid > a:focus-visible { outline:2px solid #b51d32; outline-offset:2px }
+
+/* Match the Flutter services grid without changing the Blocksy header or other pages. */
+@font-face{font-family:LPCOCairo;src:url(Cairo-Regular.ttf) format("truetype");font-weight:400;font-display:swap}
+@font-face{font-family:LPCOCairo;src:url(Cairo-Bold.ttf) format("truetype");font-weight:700 900;font-display:swap}
+.lpco-service-screen #main {background:#f7f8fa}
+.lpco-service-screen #main > [data-vertical-spacing] {padding-block:0 24px}
+.lpco-service-screen #main .hero-section,.lpco-service-screen #main .entry-header {display:none}
+.lpco-service-screen #main article.page {padding:0;background:transparent;box-shadow:none}
+.lpco-service-screen #main .entry-content {margin-block-start:0}
+.lpco-service-screen #main :is(.lpco-toolbar,.lpco-content) {font-family:LPCOCairo,Cairo,sans-serif;max-width:1080px;margin:0 auto;width:100%;box-sizing:border-box}
+.lpco-toolbar {position:relative;display:flex;align-items:center;justify-content:center;min-height:62px;background:#ffffffc7;border-bottom:1px solid #e7ebf2;padding:4px 52px}
+.lpco-toolbar h1 {font:900 21px/1.45 LPCOCairo,Cairo,sans-serif;color:#1a1a1a;text-align:center;margin:0;overflow-wrap:anywhere}
+.lpco-toolbar a {position:absolute;inset-inline-start:4px;display:grid;place-items:center;width:44px;height:44px;color:#1a1a1a;border-radius:50%}
+.lpco-toolbar a:is(:hover,:focus-visible) {color:#b51d32;background:#faf1f2}
+.lpco-toolbar:dir(ltr) svg {transform:scaleX(-1)}
+.lpco-content {padding:14px 16px 32px;color:#222936}
+.lpco-content .lpco4 {margin:0;padding:0;font:inherit}
+.lpco-welcome {text-align:center;color:#30343b;margin:0 auto 16px}
+.lpco-welcome strong,.lpco-welcome span {display:block;font:800 22px/1.5 LPCOCairo,Cairo,sans-serif}
+.lpco-welcome span {font-weight:700;font-size:15px;line-height:1.6;margin-top:8px}
+.lpco-service-screen .lpco4 nav.lpco45-grid {gap:14px;--card-height:148px;--card-font:14.5px}
+.lpco-service-screen .lpco4 nav.lpco45-grid>a {height:var(--card-height);min-height:0;padding:8px 6px;gap:8px;border:1px solid #e8e9ed;border-radius:14px;box-shadow:0 2px 6px #17203312;background:#fff;color:#222936;transform:none}
+.lpco-service-screen .lpco4 nav.lpco45-grid>a:hover {background:#fcf6f7;border-color:#b51d32}
+.lpco-service-screen .lpco4 nav.lpco45-grid strong {display:grid;align-content:center;min-height:38px;line-height:1.5;font-size:var(--card-font);font-weight:700;white-space:pre-line;text-wrap:balance}
+.lpco-service-screen .lpco4 nav.lpco45-grid .lpco52-icon {display:flex;align-items:center;justify-content:center;width:64px;height:50px;max-width:100%;padding:4px 8px;box-sizing:border-box;background:#faf1f2;border-radius:12px;font-size:27px;line-height:1.2}
+.lpco-service-screen .lpco4 nav.lpco45-grid .lpco52-icon img {width:48px;height:42px;object-fit:contain}
+.lpco-content .lpco45-section {margin:0 auto 14px;line-height:1.65;overflow-wrap:anywhere}
+.lpco-content .lpco45-section:empty {display:none}
+.lpco-content .lpco45-card {margin:0 0 14px;padding:14px;gap:12px;border-color:#e8e9ed;border-radius:14px}
+.lpco-content .lpco45-card>div {min-width:0}
+.lpco-content .lpco45-card strong {font-weight:800;color:#222936}
+.lpco-content .lpco45-section :is(button,input,textarea,select) {font-family:inherit}
+@media(max-width:899px){.lpco-service-screen .lpco4 nav.lpco45-grid {--card-height:144px;--card-font:13.5px}}
+@media(max-width:599px){.lpco-service-screen .lpco4 nav.lpco45-grid {--card-height:134px;--card-font:12.5px}}
+@media(max-width:419px){
+ .lpco-service-screen .lpco4 nav.lpco45-grid {--card-height:128px;--card-font:11.5px;gap:8px}
+ .lpco-content {padding-inline:6px}
+ .lpco-content .lpco45-card {padding:10px;gap:8px}
+}
+
+.lpco-service-screen .lpco4 nav.lpco45-grid>a.lpco52-offer-active {border-color:#f0c750}

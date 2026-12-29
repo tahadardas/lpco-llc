@@ -113,6 +113,8 @@ class _FakeSessionStorage implements SessionStorage {
 
 class _LoginAdapter implements HttpClientAdapter {
   final bool rejectProfile;
+  bool tokenTimeout = false;
+  int? tokenFailure;
   final List<RequestOptions> requests = <RequestOptions>[];
 
   _LoginAdapter({this.rejectProfile = false});
@@ -127,6 +129,15 @@ class _LoginAdapter implements HttpClientAdapter {
     final path = options.uri.path;
 
     if (path.endsWith('/jwt-auth/v1/token')) {
+      if (tokenTimeout) {
+        throw DioException.connectionTimeout(
+          timeout: const Duration(seconds: 20),
+          requestOptions: options,
+        );
+      }
+      if (tokenFailure != null) {
+        return ResponseBody.fromString('sensitive response', tokenFailure!);
+      }
       return _jsonResponse(<String, dynamic>{
         'token': 'fresh-token',
         'user_id': 42,
@@ -245,6 +256,39 @@ _buildHarness({bool rejectProfile = false}) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test(
+    'token timeout identifies login and does not retry credentials',
+    () async {
+      final h = _buildHarness();
+      h.adapter.tokenTimeout = true;
+      await expectLater(
+        h.repository.login('saved-account', 'password'),
+        throwsA(
+          predicate(
+            (e) => e.toString().contains('مهلة الاتصال أثناء تسجيل الدخول'),
+          ),
+        ),
+      );
+      expect(h.adapter.requests, hasLength(1));
+      expect(h.storage.token, 'expired-token');
+    },
+  );
+
+  test('login failure shows status without response body', () async {
+    final h = _buildHarness();
+    h.adapter.tokenFailure = 502;
+    await expectLater(
+      h.repository.login('saved-account', 'password'),
+      throwsA(
+        predicate(
+          (e) =>
+              e.toString().contains('502') &&
+              !e.toString().contains('sensitive response'),
+        ),
+      ),
+    );
+  });
+
   tearDown(() {
     NetworkSessionContext.instance.clear();
   });
@@ -286,7 +330,13 @@ void main() {
 
       await expectLater(
         harness.repository.login('saved-account', 'password'),
-        throwsA(isA<Exception>()),
+        throwsA(
+          predicate(
+            (e) =>
+                e.toString().contains('تحميل بيانات الحساب') &&
+                e.toString().contains('401'),
+          ),
+        ),
       );
 
       expect(harness.storage.token, 'expired-token');

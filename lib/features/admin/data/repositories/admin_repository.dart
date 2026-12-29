@@ -10,6 +10,11 @@ import 'package:lpco_llc/features/admin/data/models/admin_models.dart';
 import 'package:lpco_llc/features/admin/data/models/admin_order_details_model.dart';
 import 'package:lpco_llc/features/admin/domain/admin_module.dart';
 
+class BrandOrderingFailure implements Exception {
+  const BrandOrderingFailure(this.message);
+  final String message;
+}
+
 class AdminDiscoveryResult {
   final List<AdminModule> modules;
   final DateTime discoveredAt;
@@ -18,6 +23,14 @@ class AdminDiscoveryResult {
     required this.modules,
     required this.discoveredAt,
   });
+}
+
+class OrderingRevisionException extends FormatException {
+  const OrderingRevisionException()
+    : super(
+        'لم يُحفظ الترتيب. لم يرسل الخادم رقم المراجعة اللازم للحفظ الآمن. '
+        'أعد فتح الصفحة، وإذا استمرت المشكلة فتحقق من تحديث إضافة LPCO Commerce API.',
+      );
 }
 
 class AdminRepository {
@@ -50,12 +63,7 @@ class AdminRepository {
       };
 
       final modules = kAdminModuleDefinitions.map((definition) {
-        final directCapability = byId[definition.id];
-        final capability =
-            directCapability ??
-            (definition.kind == AdminModuleKind.brandOrdering
-                ? byId['ordering']
-                : null);
+        final capability = byId[definition.id];
         if (capability == null) {
           return definition.copyWith(
             support: AdminModuleSupport.unavailable,
@@ -65,7 +73,7 @@ class AdminRepository {
         }
         return definition.copyWith(
           title:
-              directCapability == null || _string(capability['title']).isEmpty
+              _string(capability['title']).isEmpty
               ? definition.title
               : _string(capability['title']),
           support: AdminModuleSupportX.fromApi(_string(capability['support'])),
@@ -533,8 +541,146 @@ class AdminRepository {
   }
 
   Future<AdminOrderingConfigModel> fetchBrandOrderingConfig() async {
-    return _fetchOrderingConfig(
-      queryParameters: const <String, dynamic>{'scope': 'brands'},
+    try {
+      if (await _legacyBrandRoutes()) {
+        // 7.1.0 ignores scope and loads the entire product catalogue on /ordering.
+        // This protected endpoint returns the same terms but no write revision.
+        const endpoint = '/dms/v1/admin/brand-category-layout';
+        final response = await _dio.get(
+          endpoint,
+          queryParameters: {'_request': DateTime.now().microsecondsSinceEpoch},
+          options: _orderingOptions('brands'),
+        );
+        _requireBrandSession(response);
+        final data = _detail(_map(response.data, endpoint: endpoint));
+        final available = data['available'];
+        if (response.statusCode != 200 ||
+            available is! Map ||
+            available['brands'] is! List) {
+          throw const BrandOrderingFailure('تعذر قراءة قائمة العلامات من الخادم.');
+        }
+        final terms = available['brands'] as List;
+        // Menu order is not the storefront order. The catalogue supplies IDs
+        // only; never import a write revision from either legacy response.
+        final order = await _storefrontBrandIds(terms.length);
+        return AdminOrderingConfigModel.fromJson({
+          'config': {'brands': order},
+          'available': {'brands': terms},
+        });
+      }
+      return await _fetchOrderingConfig(
+        queryParameters: <String, dynamic>{
+          'scope': 'brands',
+          '_request': DateTime.now().microsecondsSinceEpoch,
+        },
+      );
+    } on DioException catch (error) {
+      final status = error.response?.statusCode;
+      if (error.type == DioExceptionType.cancel) rethrow;
+      final auth = error.requestOptions.headers['Authorization'];
+      if (_usesSharedDio && (auth is! String || !auth.startsWith('Bearer '))) {
+        throw const BrandOrderingFailure('لم تُرسل جلسة الإدارة. أعد تسجيل الدخول.');
+      }
+      if (status == 401 || status == 403) {
+        throw BrandOrderingFailure(status == 401
+            ? 'لم يقبل الخادم جلسة الإدارة (401). أعد تسجيل الدخول.'
+            : 'رفض الخادم الوصول إلى ترتيب العلامات (403). تحقق من صلاحيات الحساب.');
+      }
+      final reason = status != null
+          ? 'تعذر تحميل الترتيب (HTTP $status).'
+          : error.type == DioExceptionType.connectionTimeout ||
+                  error.type == DioExceptionType.receiveTimeout
+              ? 'انتهت مهلة تحميل الترتيب قبل وصول الرد.'
+              : 'تعذر استلام رد صالح لترتيب العلامات.';
+      throw BrandOrderingFailure('$reason${await _checkBrandAccess()}');
+    }
+  }
+
+  Future<List<int>> _storefrontBrandIds(int count) async {
+    const endpoint = '/dms/v1/brands';
+    const pageSize = 50;
+    final ids = <int>{};
+    for (var page = 1; ids.length < count; page++) {
+      final result = await _dio.get(
+        endpoint,
+        queryParameters: {
+          'page': page,
+          'per_page': pageSize,
+          'force_refresh': 1,
+          '_request': DateTime.now().microsecondsSinceEpoch,
+        },
+        options: _orderingOptions('brands'),
+      );
+      final rows = ApiContract.expectList(result.data,
+          endpoint: endpoint, envelopeKeys: const ['data', 'items', 'brands']);
+      final before = ids.length;
+      for (final row in rows.whereType<Map>()) {
+        final id = int.tryParse(row['id'].toString());
+        if (id != null && id > 0) ids.add(id);
+      }
+      if (before == ids.length || rows.length < pageSize) break;
+    }
+    return ids.toList();
+  }
+
+  void _requireBrandSession(Response<dynamic> response) {
+    final auth = response.requestOptions.headers['Authorization'];
+    if (_usesSharedDio && (auth is! String || !auth.startsWith('Bearer ') ||
+        auth.substring(7).trim().isEmpty)) {
+      throw const BrandOrderingFailure('لم تُرسل جلسة الإدارة. أعد تسجيل الدخول.');
+    }
+  }
+
+  // Route discovery can select a read-only fallback, never authorize writes.
+  Future<bool> _legacyBrandRoutes() async {
+    const path = '/dms/v1/admin';
+    try {
+      final result = await _dio.get(
+        path,
+        queryParameters: {'_request': DateTime.now().microsecondsSinceEpoch},
+        options: _orderingOptions('brands'),
+      ).timeout(const Duration(seconds: 5));
+      final routes = _map(result.data, endpoint: path)['routes'];
+      return routes is Map &&
+          routes.containsKey('$path/ordering') &&
+          routes.containsKey('$path/brand-category-layout') &&
+          !routes.containsKey('$path/term-ordering');
+    } on DioException catch (error) {
+      if (error.type == DioExceptionType.cancel) rethrow;
+    } catch (_) {
+      // The protected scoped read is authoritative when discovery is unavailable.
+    }
+    return false;
+  }
+
+  // Diagnostic only. Neither this check nor a cached list authorizes writes.
+  Future<String> _checkBrandAccess() async {
+    try {
+      final response = await _dio.get(
+        '/dms/v1/admin/whoami',
+        queryParameters: {'_request': DateTime.now().microsecondsSinceEpoch},
+        options: _adminOptions(),
+      ).timeout(const Duration(seconds: 7));
+      final data = _detail(_map(response.data, endpoint: '/dms/v1/admin/whoami'));
+      if (response.statusCode == 200 && data['logged_in'] == true &&
+          (data['can_manage_woocommerce'] == true || data['can_manage_options'] == true)) {
+        return ' تأكدت صلاحية الإدارة (HTTP 200).';
+      }
+    } catch (_) {
+      // Preserve the original ordering error.
+    }
+    return '';
+  }
+
+  Options _orderingOptions(String? scope) {
+    final options = _adminOptions();
+    if (scope != 'brands') return options;
+    // On web the connection timer also covers waiting for the first byte.
+    const timeout = Duration(seconds: 20);
+    return options.copyWith(
+      connectTimeout: timeout,
+      receiveTimeout: timeout,
+      extra: {...?options.extra, 'manualRetryOnly': true},
     );
   }
 
@@ -542,70 +688,105 @@ class AdminRepository {
     Map<String, dynamic>? queryParameters,
   }) async {
     const endpoint = '/dms/v1/admin/ordering';
+    final timer = Stopwatch()..start();
     try {
       final response = await _dio.get(
         endpoint,
         queryParameters: queryParameters,
-        options: _adminOptions(),
+        options: _orderingOptions(queryParameters?['scope'] as String?),
       );
-      _logAdminApiResponse(endpoint, response);
+      if (kDebugMode) {
+        debugPrint('[ADMIN_ORDERING] scope=${queryParameters?['scope'] ?? 'full'} status=${response.statusCode} ms=${timer.elapsedMilliseconds}');
+      }
       final payload = _map(response.data, endpoint: endpoint);
-      return AdminOrderingConfigModel.fromJson(_detail(payload));
+      final detail = _detail(payload);
+      if (queryParameters?['scope'] == 'brands') {
+        _requireBrandSession(response);
+        final available = detail['available'];
+        if (response.statusCode != 200 || detail['config'] is! Map ||
+            available is! Map || available['brands'] is! List) {
+          throw const BrandOrderingFailure('استجابة إعدادات العلامات غير مكتملة. لم يُفعّل الحفظ.');
+        }
+        // Older servers include unrelated product data even for scope=brands.
+        return AdminOrderingConfigModel.fromJson({
+          'config': detail['config'],
+          'available': {'brands': available['brands']},
+        });
+      }
+      return AdminOrderingConfigModel.fromJson(detail);
     } catch (error) {
-      _logAdminApiError(endpoint, error);
+      if (kDebugMode) {
+        debugPrint('[ADMIN_ORDERING] failed=${error.runtimeType} ms=${timer.elapsedMilliseconds}');
+      }
       rethrow;
+    }
+  }
+
+  void _requireRevision(bool supported, String revision) {
+    if (!supported || revision.trim().isEmpty) {
+      throw const OrderingRevisionException();
     }
   }
 
   Future<AdminOrderingConfigModel> updateOrderingConfig(
     AdminOrderingConfigModel config,
   ) async {
+    _requireRevision(config.supportsConcurrency, config.storageRevision);
     final response = await _dio.post(
       '/dms/v1/admin/ordering',
       data: config.toJson(),
       options: _adminOptions(),
     );
-    final payload = _map(response.data, endpoint: '/dms/v1/admin/ordering');
-    final data = _actionData(payload);
-    return AdminOrderingConfigModel.fromJson(<String, dynamic>{
-      'config': data['ordering'],
-    });
-  }
-
-  Future<void> updateHomeCategoryOrder(List<int> categoryIds) async {
-    final expectedOrder = categoryIds
-        .where((id) => id > 0)
-        .toSet()
-        .toList(growable: false);
-    final current = await fetchOrderingConfig();
-    final saved = await updateOrderingConfig(
-      current.copyWith(categories: expectedOrder),
-    );
-    if (!listEquals(saved.categories, expectedOrder)) {
-      throw const FormatException(
-        'Home category ordering save response verification failed',
-      );
+    final data = _actionData(_map(response.data, endpoint: '/dms/v1/admin/ordering'));
+    final ordering = data['ordering'];
+    if (ordering is! Map || ordering['concurrency_protocol'] != 1) {
+      throw const FormatException('Ordering save was not confirmed');
     }
+    final persisted = await fetchOrderingConfig();
+    final expected = config.toJson()..remove('storage_revision');
+    final actual = persisted.toJson()..remove('storage_revision');
+    if (!persisted.supportsConcurrency || jsonEncode(expected) != jsonEncode(actual)) {
+      throw const FormatException('Ordering save could not be verified');
+    }
+    return persisted;
   }
 
-  Future<void> updateHomeBrandOrder(
+  Future<AdminOrderingConfigModel> _saveTermOrder(String scope, List<int> ids, String revision, bool supported) async {
+    _requireRevision(supported, revision);
+    final expected = ids.where((id) => id > 0).toSet().toList();
+    final response = await _dio.post(
+      '/dms/v1/admin/term-ordering',
+      data: <String, dynamic>{'scope': scope, 'ids': expected, 'storage_revision': revision},
+      options: _orderingOptions(scope),
+    );
+    final data = _actionData(_map(response.data, endpoint: '/dms/v1/admin/term-ordering'));
+    final ordering = data['ordering'];
+    if (ordering is! Map || ordering['concurrency_protocol'] != 1 ||
+        !listEquals(ordering[scope] as List?, expected)) {
+      throw const FormatException('Term ordering save was not confirmed');
+    }
+    final persisted = await _fetchOrderingConfig(
+      queryParameters: <String, dynamic>{'scope': scope},
+    );
+    final actual = scope == 'categories' ? persisted.categories : persisted.brands;
+    if (!persisted.supportsConcurrency || !listEquals(actual, expected)) {
+      throw const FormatException('Term ordering save could not be verified');
+    }
+    return persisted;
+  }
+
+  Future<void> updateHomeCategoryOrder(List<int> categoryIds, {
+    String storageRevision = '',
+    bool supportsConcurrency = false,
+  }) async {
+    await _saveTermOrder('categories', categoryIds, storageRevision, supportsConcurrency);
+  }
+
+  Future<AdminOrderingConfigModel> updateHomeBrandOrder(
     List<int> brandIds, {
     AdminOrderingConfigModel? currentConfig,
-  }) async {
-    final expectedOrder = brandIds
-        .where((id) => id > 0)
-        .toSet()
-        .toList(growable: false);
-    final current = currentConfig ?? await fetchBrandOrderingConfig();
-    final saved = await updateOrderingConfig(
-      current.copyWith(brands: expectedOrder),
-    );
-    if (!listEquals(saved.brands, expectedOrder)) {
-      throw const FormatException(
-        'Home brand ordering save response verification failed',
-      );
-    }
-  }
+  }) => _saveTermOrder('brands', brandIds, currentConfig?.storageRevision ?? '',
+      currentConfig?.supportsConcurrency ?? false);
 
   Future<AdminPagedResponse<AdminProductModel>> fetchProducts({
     int page = 1,
@@ -638,7 +819,7 @@ class AdminRepository {
   }
 
   Future<AdminBrandCategoryLayoutModel> fetchBrandCategoryLayout() async {
-    final response = await _dio.get('/dms/v1/admin/brand-category-layout');
+    final response = await _dio.get('/dms/v1/admin/brand-category-layout', options: _adminOptions());
     final payload = _decodePayload(response.data);
     return AdminBrandCategoryLayoutModel.fromPayload(_unwrapData(payload));
   }
@@ -646,45 +827,28 @@ class AdminRepository {
   Future<AdminBrandCategoryLayoutModel> updateBrandCategoryLayout(
     AdminBrandCategoryLayoutModel layout,
   ) async {
+    _requireRevision(layout.supportsConcurrency, layout.layoutRevision);
     final response = await _dio.post(
       '/dms/v1/admin/brand-category-layout',
       data: layout.toJson(),
+      options: _adminOptions(),
     );
-    final payload = _decodePayload(response.data);
-    final data = _unwrapData(payload);
-    final saved = AdminBrandCategoryLayoutModel.fromPayload(<String, dynamic>{
-      'layout': data is Map ? data['layout'] : data,
-      'available': <String, dynamic>{
-        'brands': layout.availableBrands.map((brand) {
-          return <String, dynamic>{
-            'id': brand.id,
-            'name': brand.name,
-            'slug': brand.slug,
-            'image_url': brand.imageUrl,
-            'menu_order': brand.menuOrder,
-            'hidden': brand.hidden,
-            'show_in_app': brand.showInApp,
-          };
-        }).toList(),
-        'categories': layout.availableCategories.map((category) {
-          return <String, dynamic>{
-            'id': category.id,
-            'name': category.name,
-            'slug': category.slug,
-            'image_url': category.imageUrl,
-            'menu_order': category.menuOrder,
-            'hidden': category.hidden,
-            'show_in_app': category.showInApp,
-          };
-        }).toList(),
-      },
-    });
-    return saved.availableBrands.isEmpty && saved.availableCategories.isEmpty
-        ? saved.copyWith(
-            availableBrands: layout.availableBrands,
-            availableCategories: layout.availableCategories,
-          )
-        : saved;
+    final data = _unwrapData(_decodePayload(response.data));
+    if (data is! Map || data['concurrency_protocol'] != 1 || data['layout_revision'] == null) {
+      throw const FormatException('Brand category save was not confirmed');
+    }
+    final persisted = await fetchBrandCategoryLayout();
+    if (!persisted.supportsConcurrency || persisted.layout.length != layout.layout.length) {
+      throw const FormatException('Brand category save could not be verified');
+    }
+    for (final entry in layout.layout.entries) {
+      final actual = persisted.layout[entry.key];
+      if (actual == null || !listEquals(actual.categoryIds, entry.value.categoryIds) ||
+          !listEquals(actual.hiddenCategoryIds, entry.value.hiddenCategoryIds)) {
+        throw const FormatException('Brand category save could not be verified');
+      }
+    }
+    return persisted;
   }
 
   Future<AdminProductModel> fetchProductDetails(int productId) async {
@@ -772,7 +936,6 @@ class AdminRepository {
       'products': <String>['/dms/v1/admin/products'],
       'reviews': <String>['/dms/v1/admin/reviews'],
       'ordering': <String>['/dms/v1/admin/ordering'],
-      'brand-ordering': <String>['/dms/v1/admin/ordering'],
     };
 
     return kAdminModuleDefinitions.map((definition) {

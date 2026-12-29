@@ -108,7 +108,7 @@ final class DMS_Catalog_Read_Model {
 			$modified_gmt = gmdate( 'Y-m-d H:i:s' );
 		}
 
-		$wpdb->replace(
+		if ( false === $wpdb->replace(
 			$tables['index'],
 			array(
 				'product_id'   => $product_id,
@@ -119,20 +119,24 @@ final class DMS_Catalog_Read_Model {
 				'revision'     => (int) $revision,
 			),
 			array( '%d', '%d', '%s', '%d', '%s', '%d' )
-		);
+		) ) {
+			return false;
+		}
 
-		$wpdb->delete( $tables['terms'], array( 'product_id' => $product_id ), array( '%d' ) );
+		if ( false === $wpdb->delete( $tables['terms'], array( 'product_id' => $product_id ), array( '%d' ) ) ) {
+			return false;
+		}
 		foreach ( array( 'product_cat', 'product_brand', 'product_tag' ) as $taxonomy ) {
 			if ( ! taxonomy_exists( $taxonomy ) ) {
 				continue;
 			}
 			$term_ids = wp_get_object_terms( $product_id, $taxonomy, array( 'fields' => 'ids' ) );
 			if ( is_wp_error( $term_ids ) ) {
-				continue;
+				return false;
 			}
 			foreach ( array_unique( array_map( 'absint', (array) $term_ids ) ) as $term_id ) {
 				if ( $term_id > 0 ) {
-					$wpdb->replace(
+					if ( false === $wpdb->replace(
 						$tables['terms'],
 						array(
 							'product_id' => $product_id,
@@ -140,12 +144,16 @@ final class DMS_Catalog_Read_Model {
 							'term_id'    => $term_id,
 						),
 						array( '%d', '%s', '%d' )
-					);
+					) ) {
+						return false;
+					}
 				}
 			}
 		}
 
-		self::replace_search_row( $product_id, $product, $modified_gmt, $tables['search'], $tables['identifiers'] );
+		if ( ! self::replace_search_row( $product_id, $product, $modified_gmt, $tables['search'], $tables['identifiers'] ) ) {
+			return false;
+		}
 		if ( self::is_ready() ) {
 			self::record_change( $product_id, 'upsert', $tables['changes'] );
 		}
@@ -455,13 +463,24 @@ final class DMS_Catalog_Read_Model {
 				),
 				'ids'
 			);
-			if ( empty( $pending ) ) {
-				as_enqueue_async_action( self::REBUILD_HOOK, array( $cursor ), 'dms-ecom' );
+			if ( ! empty( $pending ) || as_enqueue_async_action( self::REBUILD_HOOK, array( $cursor ), 'dms-ecom' ) ) {
+				return;
 			}
-			return;
 		}
-		if ( ! wp_next_scheduled( self::REBUILD_HOOK ) ) {
+		if ( ! wp_next_scheduled( self::REBUILD_HOOK, array( $cursor ) ) ) {
 			wp_schedule_single_event( time() + 5, self::REBUILD_HOOK, array( $cursor ) );
+		}
+	}
+
+	// Keep V1 available when a batch fails. Never publish a partial index.
+	private static function retry_batch( $cursor ) {
+		$attempt = (int) get_option( 'dms_catalog_index_retries', 0 ) + 1;
+		update_option( 'dms_catalog_index_ready', 0, false );
+		update_option( 'dms_catalog_index_rebuild_cursor', $cursor, false );
+		update_option( 'dms_catalog_index_retries', $attempt, false );
+		update_option( 'dms_catalog_index_rebuild_status', $attempt > 3 ? 'failed' : 'retry', false );
+		if ( $attempt <= 3 && ! wp_next_scheduled( self::REBUILD_HOOK, array( $cursor ) ) ) {
+			wp_schedule_single_event( time() + 60 * $attempt, self::REBUILD_HOOK, array( $cursor ) );
 		}
 	}
 
@@ -478,11 +497,19 @@ final class DMS_Catalog_Read_Model {
 				self::REBUILD_BATCH_SIZE
 			)
 		);
-		foreach ( (array) $ids as $product_id ) {
-			self::sync_product( $product_id );
+		if ( ! is_array( $ids ) || $wpdb->last_error || ! self::tables_exist( self::tables() ) ) {
+			self::retry_batch( $cursor );
+			return;
+		}
+		foreach ( $ids as $product_id ) {
+			if ( ! self::sync_product( $product_id ) ) {
+				self::retry_batch( $cursor );
+				return;
+			}
 			$cursor = max( $cursor, absint( $product_id ) );
 		}
 		update_option( 'dms_catalog_index_rebuild_cursor', $cursor, false );
+		delete_option( 'dms_catalog_index_retries' );
 		if ( count( $ids ) === self::REBUILD_BATCH_SIZE ) {
 			self::schedule_rebuild( $cursor );
 			return;
@@ -553,7 +580,7 @@ final class DMS_Catalog_Read_Model {
 			self::plain_text( get_post_field( 'post_content', $product_id ) ),
 		);
 		$search_text = self::limit_search_text( trim( implode( ' ', array_filter( array_map( 'strval', $text_parts ) ) ) ) );
-		$wpdb->replace(
+		if ( false === $wpdb->replace(
 			$table,
 			array(
 				'product_id'        => $product_id,
@@ -564,9 +591,13 @@ final class DMS_Catalog_Read_Model {
 				'modified_gmt'      => $modified_gmt,
 			),
 			array( '%d', '%s', '%s', '%s', '%s', '%s' )
-		);
+		) ) {
+			return false;
+		}
 
-		$wpdb->delete( $identifiers_table, array( 'product_id' => $product_id ), array( '%d' ) );
+		if ( false === $wpdb->delete( $identifiers_table, array( 'product_id' => $product_id ), array( '%d' ) ) ) {
+			return false;
+		}
 		$identifiers  = array(
 			'sku'     => array( $sku ),
 			'barcode' => $barcodes,
@@ -577,7 +608,7 @@ final class DMS_Catalog_Read_Model {
 		}
 		foreach ( $identifiers as $type => $values ) {
 			foreach ( array_unique( array_filter( array_map( 'trim', $values ) ) ) as $value ) {
-				$wpdb->insert(
+				if ( false === $wpdb->insert(
 					$identifiers_table,
 					array(
 						'product_id'       => $product_id,
@@ -585,9 +616,12 @@ final class DMS_Catalog_Read_Model {
 						'identifier_value' => substr( $value, 0, 191 ),
 					),
 					array( '%d', '%s', '%s' )
-				);
+				) ) {
+					return false;
+				}
 			}
 		}
+		return true;
 	}
 
 	private static function record_change( $product_id, $operation, $table ) {
@@ -620,8 +654,9 @@ final class DMS_Catalog_Read_Model {
 		if ( $exists !== null ) {
 			return $exists;
 		}
-		$expected = $tables['index'];
-		$exists   = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $expected ) ) ) === $expected;
+		$pattern = $wpdb->esc_like( $wpdb->prefix . 'dms_catalog_' ) . '%';
+		$found   = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $pattern ) );
+		$exists  = is_array( $found ) && ! array_diff( $tables, $found );
 		return $exists;
 	}
 }

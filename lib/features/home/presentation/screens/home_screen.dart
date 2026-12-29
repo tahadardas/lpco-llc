@@ -19,6 +19,7 @@ import 'package:lpco_llc/core/widgets/app_network_image.dart';
 import 'package:lpco_llc/core/widgets/app_skeleton.dart';
 import 'package:lpco_llc/core/widgets/brand_app_bar.dart';
 import 'package:lpco_llc/core/widgets/glass.dart';
+import 'package:lpco_llc/core/widgets/services_icon.dart';
 import 'package:lpco_llc/features/auth/presentation/cubit/auth_cubit.dart';
 import 'package:lpco_llc/features/cart/data/models/cart_item_model.dart';
 import 'package:lpco_llc/features/cart/presentation/cubit/cart_cubit.dart';
@@ -186,62 +187,48 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Scaffold(
         extendBody: false,
         extendBodyBehindAppBar: false,
-        appBar: BrandAppBar(
-          showMenu: true,
-          menuCompanion: IconButton(
-            tooltip: 'مركز الخدمات',
-            icon: const Icon(Icons.miscellaneous_services_rounded),
-            onPressed: () => context.push(AppRoutePaths.services),
-          ),
-          actions: [
-            IconButton(
-              icon: const Icon(Icons.qr_code_scanner_rounded),
-              onPressed: _scanFromHome,
-            ),
-            BlocBuilder<NotificationsBadgeCubit, int>(
-              builder: (context, unreadCount) {
-                return Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.notifications_active_rounded),
-                      onPressed: () => context.go(AppRoutePaths.notifications),
-                    ),
-                    if (unreadCount > 0)
-                      PositionedDirectional(
-                        top: 8,
-                        end: 8,
-                        child: Container(
-                          constraints: const BoxConstraints(
-                            minWidth: 16,
-                            minHeight: 16,
-                          ),
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFD31225),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            unreadCount > 99 ? '99+' : '$unreadCount',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 9,
-                              height: 1,
-                            ),
+        appBar: homeAppBar(
+          context,
+          onScan: _scanFromHome,
+          notifications: BlocBuilder<NotificationsBadgeCubit, int>(
+            builder: (context, unreadCount) {
+              return Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.notifications_active_rounded),
+                    onPressed: () => context.go(AppRoutePaths.notifications),
+                  ),
+                  if (unreadCount > 0)
+                    PositionedDirectional(
+                      top: 8,
+                      end: 8,
+                      child: Container(
+                        constraints: const BoxConstraints(
+                          minWidth: 16,
+                          minHeight: 16,
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFD31225),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          unreadCount > 99 ? '99+' : '$unreadCount',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 9,
+                            height: 1,
                           ),
                         ),
                       ),
-                  ],
-                );
-              },
-            ),
-            IconButton(
-              icon: const Icon(Icons.person_rounded),
-              onPressed: () => context.go(AppRoutePaths.account),
-            ),
-          ],
+                    ),
+                ],
+              );
+            },
+          ),
         ),
         drawer: const AppSideDrawer(),
         body: BlocBuilder<ProductCubit, ProductState>(
@@ -1142,4 +1129,59 @@ class _HeroSlideData {
       _ => Alignment.centerLeft,
     };
   }
+}
+
+BrandAppBar homeAppBar(
+  BuildContext context, {
+  required VoidCallback onScan,
+  required Widget notifications,
+}) {
+  final width = ((MediaQuery.sizeOf(context).width - 72) / 8).clamp(28.0, 48.0);
+  return BrandAppBar(
+    showMenu: true,
+    titleSpacing: 0,
+    logoBesideMenu: true,
+    actions: [
+      for (final action in [
+        IconButton(
+          tooltip: Directionality.of(context) == TextDirection.rtl
+              ? 'مركز الخدمات'
+              : 'Service Center',
+          icon: Builder(
+            builder: (context) => ServicesIcon(
+              color:
+                  IconTheme.of(context).color ??
+                  Theme.of(context).colorScheme.onSurface,
+              size: IconTheme.of(context).size ?? 24,
+            ),
+          ),
+          onPressed: () {
+            if (context.read<AuthCubit>().state is! Authenticated) {
+              context.push(AppRoutePaths.loginRedirect(AppRoutePaths.services));
+              return;
+            }
+            context.go(AppRoutePaths.services);
+          },
+        ),
+        IconButton(
+          icon: const Icon(Icons.qr_code_scanner_rounded),
+          onPressed: onScan,
+        ),
+        notifications,
+        IconButton(
+          icon: const Icon(Icons.person_rounded),
+          onPressed: () => context.go(AppRoutePaths.account),
+        ),
+      ])
+        SizedBox(
+          width: width,
+          child: IconButtonTheme(
+            data: IconButtonThemeData(
+              style: IconButton.styleFrom(padding: EdgeInsets.zero),
+            ),
+            child: action,
+          ),
+        ),
+    ],
+  );
 }
