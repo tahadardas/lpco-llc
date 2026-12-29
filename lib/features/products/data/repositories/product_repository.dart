@@ -1743,22 +1743,39 @@ class ProductRepository {
       final before = _storageService.readSyncMeta(changesKey)?['synced_at'];
       final revisionChanged = await syncCatalogRevision(guest: guest);
       final changes = _storageService.readSyncMeta(changesKey);
-      if (shouldRunFullCatalogSync(
-        revisionChanged: revisionChanged,
-        hasLocalProducts: hasLocalProducts,
-        coveredByChanges: changesCoverRevision(
-          changes: changes,
-          previousSyncedAt: before,
-          lastFullSyncAt: _storageService.readSyncMeta(
-            fullKey,
-          )?['completed_at'],
-          now: DateTime.now().toUtc(),
-        ),
-      )) {
-        await _syncAllProductPages(scope: scope, guest: guest);
+      final full = _storageService.readSyncMeta(fullKey);
+      final lastFullSyncAt = full?['completed_at'];
+      // A download that was postponed or failed stays owed: the revision is
+      // already recorded, so it would not be noticed a second time.
+      final owed =
+          full?['pending'] == true ||
+          shouldRunFullCatalogSync(
+            revisionChanged: revisionChanged,
+            hasLocalProducts: hasLocalProducts,
+            coveredByChanges: changesCoverRevision(
+              changes: changes,
+              previousSyncedAt: before,
+              lastFullSyncAt: lastFullSyncAt,
+              now: DateTime.now().toUtc(),
+            ),
+          );
+      if (owed) {
         await _storageService.saveSyncMeta(fullKey, <String, dynamic>{
-          'completed_at': DateTime.now().toUtc().toIso8601String(),
+          'completed_at': lastFullSyncAt,
+          'pending': true,
         });
+        final postpone = shouldPostponeFullSync(
+          onMobileData: await _reachabilityService.isOnMobileData(),
+          hasLocalProducts: hasLocalProducts,
+          lastFullSyncAt: lastFullSyncAt,
+          now: DateTime.now().toUtc(),
+        );
+        if (!postpone) {
+          await _syncAllProductPages(scope: scope, guest: guest);
+          await _storageService.saveSyncMeta(fullKey, <String, dynamic>{
+            'completed_at': DateTime.now().toUtc().toIso8601String(),
+          });
+        }
       }
     } catch (e) {
       if (kDebugMode) {
@@ -1773,6 +1790,20 @@ class ProductRepository {
     try {
       await getBrands(guest: guest);
     } catch (_) {}
+  }
+
+  /// On mobile data a catalogue that was fully downloaded in the last three
+  /// days waits for Wi-Fi. Screens still fetch what they show from the server.
+  @visibleForTesting
+  static bool shouldPostponeFullSync({
+    required bool onMobileData,
+    required bool hasLocalProducts,
+    required Object? lastFullSyncAt,
+    required DateTime now,
+  }) {
+    if (!onMobileData || !hasLocalProducts) return false;
+    final last = DateTime.tryParse(lastFullSyncAt?.toString() ?? '');
+    return last != null && now.difference(last) < const Duration(days: 3);
   }
 
   Future<void> _syncAllProductPages({

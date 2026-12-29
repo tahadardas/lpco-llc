@@ -4,6 +4,7 @@ import 'package:flutter_zoom_drawer/flutter_zoom_drawer.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
+import 'package:lpco_llc/core/config/app_config.dart';
 import 'package:lpco_llc/app/router/app_routes.dart';
 import 'package:lpco_llc/core/theme/app_colors.dart';
 import 'package:lpco_llc/core/theme/app_radius.dart';
@@ -164,8 +165,8 @@ class AppSideDrawer extends StatelessWidget {
               ),
               BlocBuilder<AuthCubit, AuthState>(
                 builder: (context, state) {
-                  final isLogged =
-                      state is Authenticated || state is GuestAuthenticated;
+                  // A guest browses without an account: offer sign in.
+                  final isLogged = state is Authenticated;
                   return TextButton.icon(
                     onPressed: () async {
                       final router = GoRouter.of(context);
@@ -198,7 +199,7 @@ class AppSideDrawer extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(bottom: AppSpacing.sm),
                 child: Text(
-                  TextSanitizer.fix('إصدار التطبيق 1.0.0'),
+                  'إصدار التطبيق ${AppConfig.appVersion}',
                   style: TextStyle(
                     color: Colors.white.withValues(alpha: 0.55),
                     fontSize: 11,

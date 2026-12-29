@@ -6,6 +6,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:lpco_llc/core/network/device_registration_guard.dart';
 import 'package:lpco_llc/app/router/app_router.dart';
 import 'package:lpco_llc/core/navigation/app_action_handler.dart';
 import 'package:lpco_llc/core/network/api_contract.dart';
@@ -275,15 +276,18 @@ class PushNotificationService {
     };
 
     try {
-      await _dio.post(
-        '/dms/v1/device/register',
-        data: payload,
-        options: Options(
-          headers: <String, dynamic>{'X-Device-Token': normalized},
-          extra: <String, dynamic>{
-            'skipAuth': !isAuthenticated,
-            'includeDeviceToken': true,
-          },
+      await DeviceRegistrationGuard.instance.run(
+        DeviceRegistrationGuard.signature(payload),
+        () => _dio.post<dynamic>(
+          '/dms/v1/device/register',
+          data: payload,
+          options: Options(
+            headers: <String, dynamic>{'X-Device-Token': normalized},
+            extra: <String, dynamic>{
+              'skipAuth': !isAuthenticated,
+              'includeDeviceToken': true,
+            },
+          ),
         ),
       );
     } on DioException catch (e) {

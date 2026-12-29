@@ -27,10 +27,17 @@ class CartScreen extends StatelessWidget {
         title: 'سلة التسوق',
         showMenu: true,
         actions: <Widget>[
-          IconButton(
-            icon: const Icon(Icons.delete_sweep_outlined),
-            tooltip: 'إفراغ السلة',
-            onPressed: () => _confirmClearCart(context),
+          BlocBuilder<CartCubit, CartState>(
+            builder: (context, state) {
+              if (state is! CartLoaded || state.items.isEmpty) {
+                return const SizedBox.shrink();
+              }
+              return IconButton(
+                icon: const Icon(Icons.delete_sweep_outlined),
+                tooltip: 'إفراغ السلة',
+                onPressed: () => _confirmClearCart(context),
+              );
+            },
           ),
         ],
       ),

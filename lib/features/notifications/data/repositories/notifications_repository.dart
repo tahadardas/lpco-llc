@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:lpco_llc/core/network/device_registration_guard.dart';
 import 'package:lpco_llc/core/network/api_contract.dart';
 import 'package:lpco_llc/core/network/dio_client.dart';
 import 'package:lpco_llc/core/services/push_notification_service.dart';
@@ -210,16 +211,20 @@ class NotificationsRepository {
     };
 
     try {
-      await _dio.post(
-        '/dms/v1/device/register',
-        data: payload,
-        options: Options(
-          headers: <String, dynamic>{'X-Device-Token': normalized},
-          extra: <String, dynamic>{
-            'skipAuth': !hasAuthenticatedSession,
-            'includeDeviceToken': true,
-          },
+      await DeviceRegistrationGuard.instance.run(
+        DeviceRegistrationGuard.signature(payload),
+        () => _dio.post<dynamic>(
+          '/dms/v1/device/register',
+          data: payload,
+          options: Options(
+            headers: <String, dynamic>{'X-Device-Token': normalized},
+            extra: <String, dynamic>{
+              'skipAuth': !hasAuthenticatedSession,
+              'includeDeviceToken': true,
+            },
+          ),
         ),
+        force: force,
       );
     } catch (_) {
       // Keep silent; notifications request itself will surface actionable errors.
