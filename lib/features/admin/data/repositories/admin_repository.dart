@@ -25,6 +25,14 @@ class AdminDiscoveryResult {
   });
 }
 
+class OrderingRevisionException extends FormatException {
+  const OrderingRevisionException()
+    : super(
+        'لم يُحفظ الترتيب. لم يرسل الخادم رقم المراجعة اللازم للحفظ الآمن. '
+        'أعد فتح الصفحة، وإذا استمرت المشكلة فتحقق من تحديث إضافة LPCO Commerce API.',
+      );
+}
+
 class AdminRepository {
   AdminRepository({Dio? dio})
     : _dio = dio ?? DioClient().dio,
@@ -716,7 +724,7 @@ class AdminRepository {
 
   void _requireRevision(bool supported, String revision) {
     if (!supported || revision.trim().isEmpty) {
-      throw const FormatException('The server does not support safe ordering saves');
+      throw const OrderingRevisionException();
     }
   }
 

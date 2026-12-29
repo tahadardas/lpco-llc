@@ -13,6 +13,21 @@ class _FakeBrandCategoryRepository extends AdminRepository {
       super(dio: Dio());
 
   final int itemCount;
+  String? submittedLayoutRevision;
+  String? submittedHomeRevision;
+  String remoteLayoutRevision = 'brand-original';
+
+  @override
+  Future<AdminBrandCategoryLayoutModel> updateBrandCategoryLayout(
+    AdminBrandCategoryLayoutModel layout,
+  ) async {
+    submittedLayoutRevision = layout.layoutRevision;
+    return (await fetchBrandCategoryLayout()).copyWith(
+      homeOrderingRevision: 'home-remote',
+    );
+  }
+
+  Object? saveError;
   int orderingSaveCount = 0;
   List<int> savedOrder;
 
@@ -21,6 +36,8 @@ class _FakeBrandCategoryRepository extends AdminRepository {
     String storageRevision = '',
     bool supportsConcurrency = false,
   }) async {
+    if (saveError != null) throw saveError!;
+    submittedHomeRevision = storageRevision;
     orderingSaveCount++;
     savedOrder = List<int>.from(categoryIds);
   }
@@ -30,6 +47,7 @@ class _FakeBrandCategoryRepository extends AdminRepository {
     const names = <int, String>{1: 'الأقلام', 2: 'الدفاتر', 3: 'الحقائب'};
     const slugs = <int, String>{1: 'pens', 2: 'books', 3: 'bags'};
     return AdminBrandCategoryLayoutModel(
+      layoutRevision: remoteLayoutRevision,
       homeOrderingRevision: 'test-revision',
       supportsConcurrency: true,
       layout: const <String, AdminBrandCategoryLayoutEntry>{},
@@ -58,6 +76,68 @@ class _FakeBrandCategoryRepository extends AdminRepository {
 }
 
 void main() {
+  testWidgets('saving one scope never adopts the other remote revision', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 2800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final repository = _FakeBrandCategoryRepository();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AdminBrandCategoryLayoutScreen(
+          repository: repository,
+          onHomeOrderPersisted: () async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    repository.remoteLayoutRevision = 'brand-remote';
+    await tester.tap(find.byTooltip('تحريك للأسفل').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('حفظ الترتيب'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('حفظ التصنيفات'));
+    await tester.pumpAndSettle();
+    expect(repository.submittedLayoutRevision, 'brand-original');
+    repository.submittedHomeRevision = null;
+    await tester.tap(find.text('حفظ الترتيب'));
+    await tester.pumpAndSettle();
+    expect(repository.submittedHomeRevision, 'test-revision');
+  });
+
+
+  for (final failure in <Object, String>{
+    const OrderingRevisionException(): 'رقم المراجعة',
+    DioException(
+      requestOptions: RequestOptions(),
+      response: Response(requestOptions: RequestOptions(), statusCode: 409),
+    ): 'تغيّر الترتيب',
+  }.entries) {
+    testWidgets('rejects unsafe save: ${failure.value}', (tester) async {
+      final repository = _FakeBrandCategoryRepository();
+      var refreshCount = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AdminBrandCategoryLayoutScreen(
+            repository: repository,
+            onHomeOrderPersisted: () async => refreshCount++,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      repository.saveError = failure.key;
+      await tester.tap(find.byTooltip('تحريك للأسفل').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('حفظ الترتيب'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(failure.value), findsOneWidget);
+      expect(repository.savedOrder, [2, 1, 3]);
+      expect(refreshCount, 0);
+    });
+  }
+
   testWidgets(
     'home category ordering supports arrows, preview, and central save',
     (tester) async {

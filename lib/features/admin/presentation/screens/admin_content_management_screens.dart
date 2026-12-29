@@ -13,7 +13,19 @@ import 'package:lpco_llc/features/admin/presentation/widgets/admin_module_widget
 import 'package:lpco_llc/features/products/presentation/cubit/product_cubit.dart';
 
 String _orderingErrorMessage(Object error, String fallback) {
+  if (error is OrderingRevisionException) return error.message;
+  if (error is FormatException) {
+    return 'تعذر تأكيد حفظ الترتيب. أعد فتح الصفحة للتحقق من الترتيب المحفوظ.';
+  }
   if (error is DioException) {
+    switch (error.response?.statusCode) {
+      case 409:
+        return 'تغيّر الترتيب على الخادم. أعد فتح الصفحة وراجع الترتيب قبل الحفظ مجدداً.';
+      case 403:
+        return 'لا يملك حسابك صلاحية حفظ الترتيب.';
+      case 401:
+        return 'تعذر التحقق من الجلسة. سجّل الدخول مجدداً.';
+    }
     if (error.type == DioExceptionType.connectionTimeout ||
         error.type == DioExceptionType.receiveTimeout ||
         error.type == DioExceptionType.sendTimeout) {
@@ -1530,16 +1542,12 @@ class _AdminBrandCategoryLayoutScreenState
     setState(() => _saving = true);
     try {
       final saved = await _repository.updateBrandCategoryLayout(current);
-      final refreshed = saved;
       if (!mounted) return;
       setState(() {
-        _current = refreshed.copyWith(
-          availableBrands: saved.availableBrands.isEmpty
-              ? refreshed.availableBrands
-              : saved.availableBrands,
-          availableCategories: saved.availableCategories.isEmpty
-              ? refreshed.availableCategories
-              : saved.availableCategories,
+        // Keep the home draft paired with its original revision.
+        _current = current.copyWith(
+          layout: saved.layout,
+          layoutRevision: saved.layoutRevision,
         );
       });
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1547,9 +1555,9 @@ class _AdminBrandCategoryLayoutScreenState
       );
     } catch (error) {
       if (!mounted) return;
-      final safeMessage = ApiContract.safeMessageFromException(
+      final safeMessage = _orderingErrorMessage(
         error,
-        fallback: 'تعذر حفظ تصنيفات العلامة التجارية حالياً.',
+        'تعذر حفظ تصنيفات العلامة التجارية حالياً.',
       );
       ScaffoldMessenger.of(
         context,
@@ -1613,7 +1621,10 @@ class _AdminBrandCategoryLayoutScreenState
       }
       if (!mounted) return;
       setState(() {
-        _current = refreshed;
+        _current = (_current ?? current).copyWith(
+          availableCategories: refreshed.availableCategories,
+          homeOrderingRevision: refreshed.homeOrderingRevision,
+        );
         _homeCategoryOrder = persistedOrder;
       });
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1787,7 +1798,7 @@ class _AdminBrandCategoryLayoutScreenState
                   _homeCategoryOrder = ids;
                 }),
                 onPreview: _previewHomeCategoryOrder,
-                onSave: _savingHomeOrder ? null : _saveHomeCategoryOrder,
+                onSave: _saving || _savingHomeOrder ? null : _saveHomeCategoryOrder,
                 saving: _savingHomeOrder,
               ),
               const SizedBox(height: 18),
@@ -1859,7 +1870,7 @@ class _AdminBrandCategoryLayoutScreenState
                   ),
                 const SizedBox(height: 12),
                 FilledButton.icon(
-                  onPressed: _saving ? null : _save,
+                  onPressed: _saving || _savingHomeOrder ? null : _save,
                   icon: const Icon(Icons.save_rounded),
                   label: Text(_saving ? 'جارٍ الحفظ...' : 'حفظ التصنيفات'),
                 ),
@@ -2540,31 +2551,34 @@ class _VisibilitySection<T> extends StatelessWidget {
             final id = idOf(item);
             final isLocked = lockedHiddenSet.contains(id);
             final isVisible = !effectiveHiddenSet.contains(id);
-            return SwitchListTile.adaptive(
-              contentPadding: EdgeInsets.zero,
-              value: isVisible,
-              title: Text(labelOf(item)),
-              subtitle: Text(
-                isLocked
-                    ? 'مخفي من إعداد آخر'
-                    : (isVisible ? 'ظاهر في التطبيق' : 'مخفي من التطبيق'),
+            return Material(
+              type: MaterialType.transparency,
+              child: SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                value: isVisible,
+                title: Text(labelOf(item)),
+                subtitle: Text(
+                  isLocked
+                      ? 'مخفي من إعداد آخر'
+                      : (isVisible ? 'ظاهر في التطبيق' : 'مخفي من التطبيق'),
+                ),
+                onChanged: isLocked
+                    ? null
+                    : (value) {
+                        final next = hiddenSet.toSet();
+                        if (value) {
+                          next.remove(id);
+                        } else {
+                          next.add(id);
+                        }
+                        onChanged(
+                          items
+                              .map(idOf)
+                              .where(next.contains)
+                              .toList(growable: false),
+                        );
+                      },
               ),
-              onChanged: isLocked
-                  ? null
-                  : (value) {
-                      final next = hiddenSet.toSet();
-                      if (value) {
-                        next.remove(id);
-                      } else {
-                        next.add(id);
-                      }
-                      onChanged(
-                        items
-                            .map(idOf)
-                            .where(next.contains)
-                            .toList(growable: false),
-                      );
-                    },
             );
           }),
         ],
