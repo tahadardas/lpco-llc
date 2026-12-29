@@ -87,6 +87,10 @@ function lpco_thumbs_run($seconds = 30) {
     $deadline = time() + $seconds;
     $made = 0;
 
+    // Match the thumbnails already on disk, which were recompressed at this quality.
+    $quality = static function () { return 80; };
+    add_filter('wp_editor_set_quality', $quality);
+
     foreach (lpco_thumbs_pending() as $id) {
         if (time() >= $deadline) {
             break;
@@ -120,6 +124,8 @@ function lpco_thumbs_run($seconds = 30) {
         delete_post_meta($id, LPCO_THUMBS_SEEN);
         $made++;
     }
+
+    remove_filter('wp_editor_set_quality', $quality);
 
     // New image URLs reach the app only when the catalogue revision changes.
     if ($made > 0 && function_exists('lpco_dms_clear_catalog_cache')) {

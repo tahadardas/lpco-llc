@@ -158,9 +158,9 @@ class ReachabilityService with WidgetsBindingObserver {
     return Dio(
       BaseOptions(
         baseUrl: AppConfig.wpApiBase,
-        connectTimeout: const Duration(seconds: 5),
-        receiveTimeout: const Duration(seconds: 5),
-        sendTimeout: const Duration(seconds: 5),
+        connectTimeout: const Duration(seconds: 10),
+        receiveTimeout: const Duration(seconds: 10),
+        sendTimeout: const Duration(seconds: 10),
         headers: const {'Accept': 'application/json'},
       ),
     );
