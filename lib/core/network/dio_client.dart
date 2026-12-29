@@ -77,9 +77,9 @@ class DioClient {
     dio = Dio(
       BaseOptions(
         baseUrl: AppConfig.wpApiBase,
-        connectTimeout: const Duration(seconds: 8),
-        receiveTimeout: const Duration(seconds: 15),
-        sendTimeout: const Duration(seconds: 15),
+        connectTimeout: const Duration(seconds: 20),
+        receiveTimeout: const Duration(seconds: 30),
+        sendTimeout: const Duration(seconds: 30),
         headers: {'Accept': 'application/json', if (!kIsWeb) 'User-Agent': _appUserAgent()},
       ),
     );
