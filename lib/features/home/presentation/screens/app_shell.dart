@@ -10,6 +10,7 @@ import 'package:lpco_llc/core/layout/shell_layout.dart';
 import 'package:lpco_llc/core/theme/app_animations.dart';
 import 'package:lpco_llc/core/theme/app_theme.dart';
 import 'package:lpco_llc/core/utils/text_sanitizer.dart';
+import 'package:lpco_llc/features/auth/presentation/cubit/auth_cubit.dart';
 import 'package:lpco_llc/features/cart/presentation/cubit/cart_cubit.dart';
 
 class MainShellScreen extends StatefulWidget {
@@ -20,24 +21,35 @@ class MainShellScreen extends StatefulWidget {
   static final List<_ShellItemData> _items = <_ShellItemData>[
     _ShellItemData.branch(
       label: 'الرئيسية',
+      englishLabel: 'Home',
       icon: Icons.home_outlined,
       activeIcon: Icons.home_rounded,
       branchIndex: 0,
     ),
     _ShellItemData.branch(
       label: 'التصنيفات',
+      englishLabel: 'Categories',
       icon: Icons.grid_view_outlined,
       activeIcon: Icons.grid_view,
       branchIndex: 1,
     ),
     _ShellItemData.branch(
       label: 'العلامات التجارية',
+      englishLabel: 'Brands',
       icon: Icons.storefront_outlined,
       activeIcon: Icons.storefront,
       branchIndex: 2,
     ),
     _ShellItemData.branch(
+      label: 'مركز الخدمات',
+      englishLabel: 'Service Center',
+      icon: Icons.headset_mic_outlined,
+      activeIcon: Icons.headset_mic_rounded,
+      branchIndex: 6,
+    ),
+    _ShellItemData.branch(
       label: 'السلة',
+      englishLabel: 'Cart',
       icon: Icons.shopping_bag_outlined,
       activeIcon: Icons.shopping_bag_rounded,
       branchIndex: 4,
@@ -45,6 +57,7 @@ class MainShellScreen extends StatefulWidget {
     ),
     _ShellItemData.branch(
       label: 'حسابي',
+      englishLabel: 'Account',
       icon: Icons.person_outline_rounded,
       activeIcon: Icons.person_rounded,
       branchIndex: 5,
@@ -63,6 +76,7 @@ class _MainShellScreenState extends State<MainShellScreen> {
         path == AppRoutePaths.categories ||
         path == AppRoutePaths.catalog ||
         path == AppRoutePaths.brands ||
+        path == AppRoutePaths.services ||
         path == AppRoutePaths.saved ||
         path == AppRoutePaths.cart ||
         path == AppRoutePaths.account;
@@ -82,6 +96,8 @@ class _MainShellScreenState extends State<MainShellScreen> {
         return AppRouter.cartBranchNavigatorKey;
       case 5:
         return AppRouter.profileBranchNavigatorKey;
+      case 6:
+        return AppRouter.servicesBranchNavigatorKey;
       default:
         return null;
     }
@@ -113,16 +129,18 @@ class _MainShellScreenState extends State<MainShellScreen> {
     if (path == AppRoutePaths.brands || path == AppRoutePaths.brandsCatalog) {
       return 2;
     }
-    if (path == AppRoutePaths.cart) return 3;
-    if (path == AppRoutePaths.account) return 4;
+    if (path == AppRoutePaths.services) return 3;
+    if (path == AppRoutePaths.cart) return 4;
+    if (path == AppRoutePaths.account) return 5;
 
     return switch (widget.navigationShell.currentIndex) {
       0 => 0,
       1 => 1,
       2 => 2,
       3 => 1, // Favorites/Saved highlights Categories/Catalog
-      4 => 3,
-      5 => 4,
+      4 => 4,
+      5 => 5,
+      6 => 3,
       _ => 0,
     };
   }
@@ -230,6 +248,13 @@ class _MainShellScreenState extends State<MainShellScreen> {
                     if (branchIndex == null) {
                       return;
                     }
+                    if (branchIndex == 6 &&
+                        context.read<AuthCubit>().state is! Authenticated) {
+                      context.push(
+                        AppRoutePaths.loginRedirect(AppRoutePaths.services),
+                      );
+                      return;
+                    }
                     widget.navigationShell.goBranch(
                       branchIndex,
                       initialLocation:
@@ -268,7 +293,9 @@ class _FloatingShellNav extends StatelessWidget {
       height: ShellLayout.navHeight,
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? Theme.of(context).colorScheme.surface
+            : Colors.white,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(color: const Color(0xFFE6EAF1)),
         boxShadow: const <BoxShadow>[
@@ -327,7 +354,13 @@ class _ShellNavItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final activeColor = AppTheme.primaryColor;
-    final idleColor = const Color(0xFF7C8695);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final idleColor = dark
+        ? Theme.of(context).colorScheme.onSurfaceVariant
+        : const Color(0xFF7C8695);
+    final label = Directionality.of(context) == TextDirection.rtl
+        ? data.label
+        : data.englishLabel;
 
     return InkWell(
       onTap: onTap,
@@ -338,7 +371,11 @@ class _ShellNavItem extends StatelessWidget {
         margin: const EdgeInsets.symmetric(horizontal: 2),
         padding: const EdgeInsets.symmetric(vertical: 2),
         decoration: BoxDecoration(
-          color: selected ? const Color(0xFFFFEEF0) : Colors.transparent,
+          color: selected
+              ? (dark
+                    ? activeColor.withValues(alpha: 0.16)
+                    : const Color(0xFFFFEEF0))
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(14),
         ),
         child: Column(
@@ -361,15 +398,20 @@ class _ShellNavItem extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 2),
-            Text(
-              TextSanitizer.fix(data.label),
-              maxLines: 1,
-              overflow: TextOverflow.fade,
-              softWrap: false,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
-                color: selected ? activeColor : idleColor,
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label.replaceAll(' ', '\n'),
+                  semanticsLabel: label,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 11,
+                    height: 1.15,
+                    fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
+                    color: selected ? activeColor : idleColor,
+                  ),
+                ),
               ),
             ),
           ],
@@ -381,6 +423,7 @@ class _ShellNavItem extends StatelessWidget {
 
 class _ShellItemData {
   final String label;
+  final String englishLabel;
   final IconData icon;
   final IconData activeIcon;
   final int? branchIndex;
@@ -388,6 +431,7 @@ class _ShellItemData {
 
   const _ShellItemData.branch({
     required this.label,
+    required this.englishLabel,
     required this.icon,
     required this.activeIcon,
     required this.branchIndex,
