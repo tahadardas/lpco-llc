@@ -41,19 +41,19 @@ class MainShellScreen extends StatefulWidget {
       branchIndex: 2,
     ),
     _ShellItemData.branch(
-      label: 'مركز الخدمات',
-      englishLabel: 'Service Center',
-      icon: Icons.headset_mic_outlined,
-      activeIcon: Icons.headset_mic_rounded,
-      branchIndex: 6,
-    ),
-    _ShellItemData.branch(
       label: 'السلة',
       englishLabel: 'Cart',
       icon: Icons.shopping_bag_outlined,
       activeIcon: Icons.shopping_bag_rounded,
       branchIndex: 4,
       isCart: true,
+    ),
+    _ShellItemData.branch(
+      label: 'مركز الخدمات',
+      englishLabel: 'Service Center',
+      icon: Icons.headset_mic_outlined,
+      activeIcon: Icons.headset_mic_rounded,
+      branchIndex: 6,
     ),
     _ShellItemData.branch(
       label: 'حسابي',
@@ -129,8 +129,8 @@ class _MainShellScreenState extends State<MainShellScreen> {
     if (path == AppRoutePaths.brands || path == AppRoutePaths.brandsCatalog) {
       return 2;
     }
-    if (path == AppRoutePaths.services) return 3;
-    if (path == AppRoutePaths.cart) return 4;
+    if (path == AppRoutePaths.services) return 4;
+    if (path == AppRoutePaths.cart) return 3;
     if (path == AppRoutePaths.account) return 5;
 
     return switch (widget.navigationShell.currentIndex) {
@@ -138,9 +138,9 @@ class _MainShellScreenState extends State<MainShellScreen> {
       1 => 1,
       2 => 2,
       3 => 1, // Favorites/Saved highlights Categories/Catalog
-      4 => 4,
+      4 => 3,
       5 => 5,
-      6 => 3,
+      6 => 4,
       _ => 0,
     };
   }

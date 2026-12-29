@@ -92,24 +92,24 @@ void main() {
                 'الرئيسية',
                 'التصنيفات',
                 'العلامات\nالتجارية',
-                'مركز\nالخدمات',
                 'السلة',
+                'مركز\nالخدمات',
                 'حسابي',
               ]
             : [
                 'Home',
                 'Categories',
                 'Brands',
-                'Service\nCenter',
                 'Cart',
+                'Service\nCenter',
                 'Account',
               ];
         final paths = [
           '/',
           '/categories',
           '/brands',
-          '/services',
           '/cart',
+          '/services',
           '/account',
         ];
         for (var i = 1; i < labels.length; i++) {
@@ -117,7 +117,7 @@ void main() {
           final b = tester.getCenter(find.text(labels[i])).dx;
           expect(rtl ? a > b : b > a, isTrue);
         }
-        await tester.tap(find.text(labels[3]));
+        await tester.tap(find.text(labels[4]));
         await tester.pumpAndSettle();
         final login = router.routerDelegate.currentConfiguration.last;
         expect(find.text('login'), findsOneWidget);
@@ -137,16 +137,22 @@ void main() {
           router.routerDelegate.currentConfiguration.uri.path,
           AppRoutePaths.home,
         );
-        for (final width in [320.0, 1024.0]) {
+        for (final width in [320.0, 375.0, 430.0, 768.0, 1024.0]) {
           tester.view.physicalSize = Size(width, 780);
           await tester.pumpAndSettle();
-          for (final index in [4, 5, 0, 1, 2, 3]) {
+          for (final index in [3, 4, 5, 0, 1, 2]) {
             await tester.tap(find.text(labels[index]));
             await tester.pumpAndSettle();
             expect(
               router.routerDelegate.currentConfiguration.uri.path,
               paths[index],
             );
+            if (index == 3) {
+              expect(find.byIcon(Icons.shopping_bag_rounded), findsOneWidget);
+            }
+            if (index == 4) {
+              expect(find.byIcon(Icons.headset_mic_rounded), findsOneWidget);
+            }
             expect(tester.takeException(), isNull);
           }
         }
