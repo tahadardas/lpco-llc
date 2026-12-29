@@ -38,11 +38,12 @@ dms_admin_ordering_performance_assert(strpos($source, "'scope' => array(") !== f
 dms_admin_ordering_performance_assert(strpos($section, "get_param('scope')") !== false, 'Ordering endpoint must read the requested scope.');
 dms_admin_ordering_performance_assert(strpos($section, "\$scope === 'brands'") !== false, 'Ordering endpoint must support the brands-only scope.');
 dms_admin_ordering_performance_assert(
-    strpos($section, '$brand_only ? array() : dms_admin_ordering_products_v2()') !== false,
-    'Brands-only ordering requests must not load the WooCommerce product catalogue.'
+    strpos($section, '$term_only ? array() : dms_admin_ordering_products_v2()') !== false &&
+    strpos($section, "array('brands', 'categories')") !== false,
+    'Term-only ordering requests must not load the WooCommerce product catalogue.'
 );
 dms_admin_ordering_performance_assert(
-    strpos($section, "'brands' => dms_admin_ordering_term_list_v2") !== false,
+    strpos($section, "dms_admin_ordering_term_list_v2(dms_admin_product_brand_taxonomy_v2())") !== false,
     'Brands-only ordering responses must still include the real brand terms.'
 );
 

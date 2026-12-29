@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:printing/printing.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:lpco_llc/core/network/authenticated_invoice.dart';
 
 import 'package:lpco_llc/core/network/api_contract.dart';
 import 'package:lpco_llc/core/utils/formatters.dart';
@@ -293,16 +293,9 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
                           SizedBox(
                             width: double.infinity,
                             child: TextButton.icon(
-                              onPressed: () async {
-                                final uri = Uri.tryParse(order.invoiceUrl);
-                                if (uri == null) return;
-                                await launchUrl(
-                                  uri,
-                                  mode: LaunchMode.externalApplication,
-                                );
-                              },
+                              onPressed: () => showAuthenticatedInvoice(context, order.id),
                               icon: const Icon(Icons.link),
-                              label: const Text('فتح رابط الفاتورة من الخادم'),
+                              label: const Text('فتح الفاتورة من الخادم'),
                             ),
                           ),
                         ],

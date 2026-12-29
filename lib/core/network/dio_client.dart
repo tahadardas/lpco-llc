@@ -80,7 +80,7 @@ class DioClient {
         connectTimeout: const Duration(seconds: 8),
         receiveTimeout: const Duration(seconds: 15),
         sendTimeout: const Duration(seconds: 15),
-        headers: {'Accept': 'application/json', 'User-Agent': _appUserAgent()},
+        headers: {'Accept': 'application/json', if (!kIsWeb) 'User-Agent': _appUserAgent()},
       ),
     );
 
@@ -364,7 +364,10 @@ class DioClient {
   }
 
   bool _shouldRetry(DioException error) {
-    if (error.type == DioExceptionType.cancel) return false;
+    if (error.type == DioExceptionType.cancel ||
+        error.requestOptions.extra['manualRetryOnly'] == true) {
+      return false;
+    }
 
     final method = error.requestOptions.method.toUpperCase();
     final safeMethod = method == 'GET' || method == 'HEAD';

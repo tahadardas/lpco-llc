@@ -19,7 +19,8 @@ import 'package:lpco_llc/features/services/data/models/service_content_model.dar
 import 'package:lpco_llc/features/services/data/models/service_page_model.dart';
 import 'package:lpco_llc/features/services/data/repositories/services_repository.dart';
 import 'package:lpco_llc/features/services/presentation/widgets/service_pdf_viewer.dart';
-import 'package:lpco_llc/features/services/presentation/widgets/service_pdf_zoom_viewport.dart';
+import 'package:lpco_llc/features/services/presentation/widgets/service_pdf_print.dart';
+import 'service_title.dart';
 
 class ServicePageScreen extends StatefulWidget {
   final String serviceKey;
@@ -85,7 +86,7 @@ class _ServicePageScreenState extends State<ServicePageScreen> {
             backgroundColor: const Color(0xFFF7F8FA),
             appBar: BrandAppBar(
               title: widget.summary?.title.trim().isNotEmpty == true
-                  ? widget.summary!.title
+                  ? serviceDisplayTitle(widget.summary!.title)
                   : 'الخدمة',
               showBack: true,
               onBack: () => context.pop(),
@@ -107,7 +108,7 @@ class _ServicePageScreenState extends State<ServicePageScreen> {
             final page = Scaffold(
               backgroundColor: const Color(0xFFF7F8FA),
               appBar: BrandAppBar(
-                title: title.isEmpty ? 'الخدمة' : title,
+                title: title.isEmpty ? 'الخدمة' : serviceDisplayTitle(title),
                 showBack: true,
                 onBack: () => context.pop(),
               ),
@@ -526,7 +527,8 @@ class _ServicePageBody extends StatelessWidget {
             const SizedBox(height: 18),
             ServiceFeedbackFormView(form: content.form, repository: repository),
           ],
-          if (pageHtml.isEmpty &&
+          if (page.key != 'quality' &&
+              pageHtml.isEmpty &&
               introHtml.isEmpty &&
               protectedImages.isEmpty &&
               pdfs.isEmpty &&
@@ -678,6 +680,7 @@ class _InlineServicePdf extends StatefulWidget {
 class _InlineServicePdfState extends State<_InlineServicePdf> {
   late Future<ServiceAssetBytes> _assetFuture;
   bool _downloading = false;
+  bool _printing = false;
 
   @override
   void initState() {
@@ -715,6 +718,28 @@ class _InlineServicePdfState extends State<_InlineServicePdf> {
       }
     } finally {
       if (mounted) setState(() => _downloading = false);
+    }
+  }
+
+  Future<void> _print(ServiceAssetBytes data) async {
+    if (_printing) return;
+    setState(() => _printing = true);
+    try {
+      await printServicePdf(data.bytes, data.filename);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              Directionality.of(context) == TextDirection.rtl
+                  ? 'الطباعة غير متاحة هنا. جرّب فتح التطبيق في Chrome أو Edge.'
+                  : 'Printing unavailable. Try Chrome or Edge.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _printing = false);
     }
   }
 
@@ -767,76 +792,99 @@ class _InlineServicePdfState extends State<_InlineServicePdf> {
             : screen.height > 1120
             ? 860.0
             : screen.height * 0.74;
-        final availableWidth = screen.width - 64;
-        final pageWidth = availableWidth > 820
-            ? 820.0
-            : availableWidth < 240
-            ? 240.0
-            : availableWidth;
+        final rtl = Directionality.of(context) == TextDirection.rtl;
+        final title = Text(
+          widget.asset.title.trim().isEmpty
+              ? (rtl ? 'ملف PDF' : 'PDF')
+              : widget.asset.title.trim(),
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+        );
+        Widget action(
+          String id,
+          IconData icon,
+          String label,
+          bool busy,
+          VoidCallback onTap,
+        ) => Expanded(
+          child: FilledButton(
+            key: ValueKey('service_pdf_${id}_button'),
+            onPressed: busy ? null : onTap,
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFD31225),
+              foregroundColor: Colors.white,
+              minimumSize: const Size(0, 40),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              visualDensity: VisualDensity.compact,
+              textStyle: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  busy
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(icon, size: 18),
+                  const SizedBox(width: 6),
+                  Text(label, maxLines: 1),
+                ],
+              ),
+            ),
+          ),
+        );
+        final actions = SizedBox(
+          width: rtl ? 264 : 304,
+          child: Row(
+            children: [
+              action(
+                'download',
+                Icons.download_rounded,
+                rtl ? 'تحميل PDF' : 'Download PDF',
+                _downloading,
+                () => _download(data),
+              ),
+              const SizedBox(width: 8),
+              action(
+                'print',
+                Icons.print_rounded,
+                rtl ? 'طباعة PDF' : 'Print PDF',
+                _printing,
+                () => _print(data),
+              ),
+            ],
+          ),
+        );
 
         return _ContentSurface(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      widget.asset.title.trim().isEmpty
-                          ? 'ملف PDF'
-                          : widget.asset.title.trim(),
-                      textAlign: TextAlign.right,
-                      style: const TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
+              LayoutBuilder(
+                builder: (context, c) => c.maxWidth < (rtl ? 380 : 440)
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [title, const SizedBox(height: 8), actions],
+                      )
+                    : Row(
+                        children: [
+                          Expanded(child: title),
+                          const SizedBox(width: 10),
+                          actions,
+                        ],
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  SizedBox(
-                    width: 128,
-                    child: FilledButton.icon(
-                      key: const ValueKey<String>(
-                        'service_pdf_download_button',
-                      ),
-                      onPressed: _downloading ? null : () => _download(data),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(0, 40),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        visualDensity: VisualDensity.compact,
-                        textStyle: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      icon: _downloading
-                          ? const SizedBox.square(
-                              dimension: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.download_rounded, size: 18),
-                      label: const Text(
-                        'تحميل PDF',
-                        maxLines: 1,
-                        softWrap: false,
-                      ),
-                    ),
-                  ),
-                ],
               ),
               const SizedBox(height: 12),
-              ServicePdfZoomViewport(
+              ServicePdfViewer(
+                bytes: data.bytes,
                 height: viewerHeight,
-                child: ServicePdfViewer(
-                  bytes: data.bytes,
-                  filename: data.filename,
-                  maxPageWidth: pageWidth,
-                  onRetry: _retry,
-                ),
+                onRetry: _retry,
               ),
               const SizedBox(height: 8),
               const Text(

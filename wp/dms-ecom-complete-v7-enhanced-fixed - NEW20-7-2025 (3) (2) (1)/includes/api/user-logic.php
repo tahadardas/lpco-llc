@@ -152,7 +152,7 @@ function dms_get_user_with_meta($request) {
     $user_id = $request['id'];
     $current_user_id = get_current_user_id();
     
-    if ($current_user_id && intval($current_user_id) !== intval($user_id)) {
+    if (!$current_user_id || intval($current_user_id) !== intval($user_id)) {
         return new WP_Error('forbidden_user', 'ليس لديك صلاحية للوصول إلى هذا المستخدم', array('status' => 403));
     }
     

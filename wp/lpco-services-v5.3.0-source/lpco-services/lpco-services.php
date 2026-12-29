@@ -2,24 +2,24 @@
 /**
  * Plugin Name: LPCO Customer Services 2026
  * Description: مركز خدمات العملاء وصفحات مستقلة وإدارة الشكاوى والمقترحات.
- * Version: 5.4.1
+ * Version: 5.6.0
  * Requires PHP: 7.4
  * Requires at least: 6.0
  */
 if (!defined('ABSPATH')) exit;
-define('LPCO_SERVICES_VERSION', '5.4.1');
+define('LPCO_SERVICES_VERSION', '5.6.0');
 define('LPCO_SERVICES_FILE', __FILE__);
 define('LPCO_SERVICES_DIR', plugin_dir_path(__FILE__));
 require_once LPCO_SERVICES_DIR . 'includes/access-control.php';
+require_once LPCO_SERVICES_DIR . 'includes/site.php';
+require_once LPCO_SERVICES_DIR . 'includes/quality.php';
 function lpco2_pages(){ $base = ['services'=>['سياسة البيع ونظام الحسم 2026',''], 'discounts'=>['الحسومات','💰'], 'offers'=>['عروضات مستمرة','🎁'], 'feedback'=>['الشكاوى والمقترحات','💬'], 'accounts-matching'=>['مطابقة الحسابات','📊'], 'digital-platform'=>['المنصة الرقمية','🌐'], 'quality'=>['ضمان الجودة','🛡️'], 'shipping'=>['الشحن المجاني','🚚'], 'sham-cash'=>['الدفع الإلكتروني','💳'], 'returns'=>['المرتجعات','📦']]; return $base + (array)get_option('lpco47_custom_pages',[]);}
-function lpco52_remove_quality_phrase(){
- $clean=function($value){return trim((string)preg_replace('/لتجارة\s+الجملة/u','',(string)$value));};
- $options=(array)get_option('lpco2_options',[]);
- if(array_key_exists('quality',$options)){$updated=$clean($options['quality']);if($updated!==$options['quality']){$options['quality']=$updated;update_option('lpco2_options',$options,false);}}
- $sections=(array)get_option('lpco45_sections',[]);
- if(isset($sections['quality'])&&is_array($sections['quality'])){$old=(string)($sections['quality']['intro']??'');$updated=$clean($old);if($updated!==$old){$sections['quality']['intro']=$updated;update_option('lpco45_sections',$sections,false);}}
-}
 function lpco2_install(){
+ // This release has no schema or content migrations.
+ if(in_array(get_option('lpco4_version'), ['5.4.1', '5.5.0', LPCO_SERVICES_VERSION], true)){
+  update_option('lpco4_version', LPCO_SERVICES_VERSION);
+  return;
+ }
  $ids=get_option('lpco2_pages',[]); $backup=get_option('lpco4_backup',[]);
  foreach(lpco2_pages() as $slug=>$info){
  $old=get_post($ids[$slug]??0);
@@ -28,7 +28,7 @@ function lpco2_install(){
  continue; }
  $id=wp_insert_post(['post_type'=>'page','post_status'=>'publish','post_title'=>$info[0],'post_name'=>get_page_by_path($slug)?'lpco-'.$slug:$slug,'post_content'=>$slug==='services'?'[lpco_services]':''],true);
  if(!is_wp_error($id)&&$id)$ids[$slug]=$id;
- } update_option('lpco2_pages',$ids); lpco52_remove_quality_phrase(); lpco_acl_install(); update_option('lpco4_version',LPCO_SERVICES_VERSION);
+ } update_option('lpco2_pages',$ids); lpco_acl_install(); update_option('lpco4_version',LPCO_SERVICES_VERSION);
 }
 register_activation_hook(__FILE__,'lpco2_install');
 add_action('admin_init',function(){if(current_user_can('manage_options')&&get_option('lpco4_version')!==LPCO_SERVICES_VERSION)lpco2_install();});
@@ -85,7 +85,7 @@ function lpco52_offer_highlight($section){
  return ['active'=>$active,'label'=>$label,'starts_at'=>$start,'ends_at'=>$end];
 }
 function lpco4_config(){ $saved=get_option('lpco4_config',[]); $out=[]; $i=0; foreach(lpco2_pages() as $k=>$v){$out[$k]=wp_parse_args($saved[$k]??[],['title'=>$v[0],'emoji'=>$v[1],'icon_type'=>'emoji','icon_url'=>'','order'=>++$i,'hidden'=>0]);} return $out; }
-function lpco2_render($atts=[]){$s=shortcode_atts(['section'=>'services'],$atts)['section'];if($s!=='services')return get_current_user_id()&&lpco_acl_can_view_page($s)?lpco45_section($s):'';$c=lpco4_config();uasort($c,function($a,$b){return $a['order']<=>$b['order'];});lpco_acl_prime_rules('page',array_keys($c));wp_enqueue_style('lpco4',plugins_url('assets/style.css',__FILE__),[],LPCO_SERVICES_VERSION);ob_start();echo '<div class="lpco4" dir="rtl"><h2>'.esc_html($c['services']['title']).'</h2><nav class="lpco45-grid" style="display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important">';foreach($c as $k=>$v){if($k==='services'||$v['hidden']||!lpco_acl_can_view_page($k))continue;$ids=get_option('lpco2_pages',[]);if(get_post_status(absint($ids[$k]??0))!=='publish')continue;$highlight=$k==='offers'?lpco52_offer_highlight(lpco45_data($k)):['active'=>false,'label'=>''];$class=$highlight['active']?' class="lpco52-offer-active"':'';echo '<a'.$class.' href="'.esc_url(lpco2_url($k)).'">'.lpco52_icon_markup($v).'<strong>'.esc_html($v['title']).'</strong>';if($highlight['active'])echo '<small class="lpco52-new-badge">'.esc_html($highlight['label']).'</small>';echo '</a>';}echo '</nav></div>';return ob_get_clean();}
+function lpco2_render($atts=[]){if(!is_user_logged_in())return '';$s=shortcode_atts(['section'=>'services'],$atts)['section'];if($s!=='services')return lpco50_public_page($s)&&lpco_acl_can_view_page($s)?lpco45_section($s):'';$c=lpco4_config();uasort($c,function($a,$b){return $a['order']<=>$b['order'];});lpco_acl_prime_rules('page',array_keys($c));wp_enqueue_style('lpco4',plugins_url('assets/style.css',__FILE__),[],LPCO_SERVICES_VERSION);ob_start();echo '<div class="lpco4" dir="'.(is_rtl()?'rtl':'ltr').'">'.lpco_site_welcome().'<nav class="lpco45-grid" style="display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important">';foreach($c as $k=>$v){if(!lpco50_public_page($k)||!lpco_acl_can_view_page($k))continue;$highlight=$k==='offers'?lpco52_offer_highlight(lpco45_data($k)):['active'=>false,'label'=>''];$class=$highlight['active']?' class="lpco52-offer-active"':'';echo '<a'.$class.' href="'.esc_url(lpco2_url($k)).'">'.lpco52_icon_markup($v).'<strong>'.lpco_site_card_title($v['title']==='الشكاوى والمقترحات'?'الشكاوي والمقترحات':$v['title']).'</strong>';if($highlight['active'])echo '<small class="lpco52-new-badge">'.esc_html($highlight['label']).'</small>';echo '</a>';}echo '</nav></div>';return ob_get_clean();}
 add_shortcode('lpco_page','lpco2_render');add_shortcode('lpco_services','lpco2_render');
 add_shortcode('lpco_feedback_form',function(){ob_start();lpco2_form();return ob_get_clean();});
 add_action('admin_menu',function(){add_submenu_page('lpco2','إدارة الصفحات','إدارة الصفحات','manage_options','lpco4-pages','lpco4_admin');},20);
@@ -104,6 +104,7 @@ function lpco41_content(){
  foreach($pages as $k=>$v)echo '<option value="'.esc_attr($k).'" '.selected($key,$k,false).'>'.esc_html($v['title']).'</option>';
  echo '</select></label> <button class="button">فتح الصفحة</button></form>';
  if(!$post || $post->post_type!=='page'||!current_user_can('edit_post',$id)){echo '<p>الصفحة غير متاحة للتحرير.</p></div>';return;}
+ if($key==='quality')lpco_quality_controls($id);
  if(isset($_GET['saved']))echo '<div class="notice notice-success"><p>تم حفظ المحتوى.</p></div>';
  if(isset($_GET['access_saved']))echo '<div class="notice notice-success"><p>تم حفظ صلاحيات مشاهدة الصفحة.</p></div>';
  if(isset($_GET['deleted']))echo '<div class="notice notice-success"><p>تم حذف المحتوى من الصفحة.</p></div>';
@@ -138,9 +139,15 @@ add_action('admin_post_lpco41_save_content',function(){
 });
 
 // PDF previews are generated on display; saved content is never rewritten.
-function lpco42_pdf_markup($url){
+function lpco42_pdf_markup($url,$download=''){
  $url=esc_url($url,['http','https']);if(!$url)return '';
- return '<span class="lpco42-pdf" dir="rtl"><span class="lpco42-pages"></span><span class="lpco42-status" role="status">جارٍ تحميل المستند…</span><a class="lpco42-download" href="'.$url.'" download>تحميل ملف PDF ↓</a></span>';
+ $download=$download?esc_url($download,['http','https']):$url;
+ return '<span class="lpco42-pdf" dir="'.(is_rtl()?'rtl':'ltr').'" data-source="'.$url.'">'.
+  '<span class="lpco42-tools"><button type="button" data-zoom="-1" aria-label="'.lpco_site_text('تصغير','Zoom out').'">−</button>'.
+  '<output dir="ltr">100%</output><button type="button" data-zoom="1" aria-label="'.lpco_site_text('تكبير','Zoom in').'">+</button>'.
+  '<button type="button" data-print>'.lpco_site_text('طباعة','Print').'</button>'.
+  '<a class="lpco42-download" href="'.$download.'" download>'.lpco_site_text('تحميل','Download').' ↓</a></span>'.
+  '<span class="lpco42-pages" tabindex="0"></span><span class="lpco42-status" role="status">'.lpco_site_text('جارٍ تحميل المستند…','Loading document…').'</span></span>';
 }
 add_action('wp_enqueue_scripts',function(){if(!is_page())return;$ids=array_map('absint',(array)get_option('lpco2_pages',[]));if(!in_array(get_queried_object_id(),$ids,true))return;wp_enqueue_style('lpco42-pdf',plugins_url('assets/pdf-view.css',__FILE__),[],LPCO_SERVICES_VERSION);wp_enqueue_script('lpco42-pdf',plugins_url('assets/pdf-view.js',__FILE__),[],LPCO_SERVICES_VERSION,true);});
 add_filter('the_content',function($content){
@@ -181,13 +188,9 @@ add_action('admin_notices',function(){if(!current_user_can('manage_options')||($
 // Return navigation for managed service pages, including empty pages.
 add_filter('the_content', function($content) {
  if (is_admin() || !is_page() || !is_main_query() || !in_the_loop()) return $content;
- $ids = get_option('lpco2_pages', []);
- $key = array_search(get_queried_object_id(), array_map('absint', $ids), true);
- if (!$key || $key === 'services' || empty($ids['services'])) return $content;
- $url = get_permalink(absint($ids['services']));
- if (!$url || strpos($content, 'class="lpco461-back"') !== false) return $content;
- wp_enqueue_style('lpco4', plugins_url('assets/style.css', __FILE__), [], LPCO_SERVICES_VERSION);
- return '<nav class="lpco461-back" dir="rtl" aria-label="الرجوع إلى الخدمات"><a href="'.esc_url($url).'" aria-label="الرجوع إلى مركز الخدمات"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg></a></nav>'.$content;
+ $key = lpco_site_current_key();
+ if ($key === false || !is_user_logged_in()) return $content;
+ return lpco_site_toolbar($key).'<div class="lpco-content">'.$content.'</div>';
 }, 120);
 
 // Add or attach pages without deleting or rewriting any existing content.

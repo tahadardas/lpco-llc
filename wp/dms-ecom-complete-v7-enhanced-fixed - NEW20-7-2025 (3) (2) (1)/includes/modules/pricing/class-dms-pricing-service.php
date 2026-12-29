@@ -209,10 +209,12 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 
 			$base_product = function_exists( 'wc_get_product' ) ? wc_get_product( $product_id ) : null;
 			if ( ! $base_product ) {
-				return new WP_Error( 'product_not_found', 'أحد منتجات السلة لم يعد موجوداً.', array( 'product_id' => $product_id ) );
+				return new WP_Error( 'product_unavailable', 'أحد منتجات السلة لم يعد موجوداً.', array( 'product_id' => $product_id ) );
 			}
 
 			$variation_id = absint( $item['variation_id'] ?? ( $item['variationId'] ?? 0 ) );
+			// Some clients repeat the product id as the variation of a simple product.
+			$variation_id = $variation_id === $product_id ? 0 : $variation_id;
 			$product      = $base_product;
 			if ( $variation_id > 0 ) {
 				$variation = wc_get_product( $variation_id );
@@ -229,13 +231,17 @@ if ( ! class_exists( 'DMS_Pricing_Service' ) ) {
 				$product = $variation;
 			}
 
-			if ( method_exists( $product, 'is_purchasable' ) && ! $product->is_purchasable() ) {
-				return new WP_Error( 'product_not_purchasable', 'أحد منتجات السلة غير متاح للشراء.', array( 'product_id' => $product_id ) );
+			// Not is_purchasable(): it needs a WooCommerce price, and this store keeps prices in _dms_prices,
+			// so it refused every order. The price itself is checked below.
+			if ( method_exists( $product, 'get_status' ) && 'publish' !== $product->get_status() ) {
+				return new WP_Error( 'product_unavailable', 'أحد منتجات السلة غير متاح للشراء.', array( 'product_id' => $product_id ) );
 			}
-			if ( method_exists( $product, 'is_in_stock' ) && ! $product->is_in_stock() ) {
+			// The store takes orders for products marked out of stock, so stock is enforced only on request.
+			$enforce_stock = (bool) apply_filters( 'dms_ecom_enforce_stock', false );
+			if ( $enforce_stock && method_exists( $product, 'is_in_stock' ) && ! $product->is_in_stock() ) {
 				return new WP_Error( 'out_of_stock', 'أحد منتجات السلة غير متوفر حالياً.', array( 'product_id' => $product_id ) );
 			}
-			if ( method_exists( $product, 'has_enough_stock' ) && ! $product->has_enough_stock( $quantity ) ) {
+			if ( $enforce_stock && method_exists( $product, 'has_enough_stock' ) && ! $product->has_enough_stock( $quantity ) ) {
 				return new WP_Error(
 					'insufficient_stock',
 					'الكمية المطلوبة غير متوفرة حالياً.',

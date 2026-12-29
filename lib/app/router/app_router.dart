@@ -54,6 +54,8 @@ class AppRouter {
       GlobalKey<NavigatorState>();
   static final GlobalKey<NavigatorState> cartBranchNavigatorKey =
       GlobalKey<NavigatorState>();
+  static final GlobalKey<NavigatorState> servicesBranchNavigatorKey =
+      GlobalKey<NavigatorState>();
   static final GlobalKey<NavigatorState> profileBranchNavigatorKey =
       GlobalKey<NavigatorState>();
 
@@ -372,6 +374,33 @@ class AppRouter {
               ),
             ],
           ),
+          StatefulShellBranch(
+            navigatorKey: servicesBranchNavigatorKey,
+            routes: [
+              GoRoute(
+                path: AppRoutePaths.services,
+                builder: (context, state) => const ServicesCenterScreen(),
+                routes: <RouteBase>[
+                  GoRoute(
+                    path: ':key',
+                    parentNavigatorKey: rootNavigatorKey,
+                    redirect: (context, _) {
+                      final auth = context.read<AuthCubit>().state;
+                      return auth is Authenticated
+                          ? null
+                          : AppRoutePaths.services;
+                    },
+                    builder: (context, state) => ServicePageScreen(
+                      serviceKey: state.pathParameters['key'] ?? '',
+                      summary: state.extra is ServicePageModel
+                          ? state.extra! as ServicePageModel
+                          : null,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ],
       ),
       GoRoute(
@@ -405,27 +434,6 @@ class AppRouter {
               }
               return AdminOrderDetailsScreen(orderId: orderId);
             },
-          ),
-        ],
-      ),
-      GoRoute(
-        path: AppRoutePaths.services,
-        parentNavigatorKey: rootNavigatorKey,
-        builder: (context, state) => const ServicesCenterScreen(),
-        routes: <RouteBase>[
-          GoRoute(
-            path: ':key',
-            parentNavigatorKey: rootNavigatorKey,
-            redirect: (context, _) {
-              final auth = context.read<AuthCubit>().state;
-              return auth is Authenticated ? null : AppRoutePaths.services;
-            },
-            builder: (context, state) => ServicePageScreen(
-              serviceKey: state.pathParameters['key'] ?? '',
-              summary: state.extra is ServicePageModel
-                  ? state.extra! as ServicePageModel
-                  : null,
-            ),
           ),
         ],
       ),
