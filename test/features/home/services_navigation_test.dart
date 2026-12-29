@@ -168,10 +168,20 @@ void main() {
           final top = find.byTooltip(labels[4].replaceAll('\n', ' '));
           final scan = find.byIcon(Icons.qr_code_scanner_rounded);
           final logo = tester.getCenter(find.byType(LpcoLogo));
-          expect(logo.dx, closeTo(width / 2, 1));
+          final menu = tester.getCenter(find.byIcon(Icons.menu_rounded));
+          expect(menu.dx, greaterThan(width - 52));
+          expect(menu.dx - logo.dx, closeTo(61, 6));
+          expect(
+            tester.getRect(find.byType(LpcoLogo)).left,
+            greaterThan(tester.getRect(top).right),
+          );
+          final icon = tester.widget<ServicesIcon>(
+            find.descendant(of: top, matching: find.byType(ServicesIcon)),
+          );
+          expect(icon.color, IconTheme.of(tester.element(scan)).color);
           expect(find.byType(ServicesIcon), findsNWidgets(2));
           final delta = tester.getCenter(top).dx - tester.getCenter(scan).dx;
-          expect(rtl ? delta : -delta, greaterThanOrEqualTo(28));
+          expect(delta, greaterThanOrEqualTo(28));
           final before = scans;
           await tester.tap(scan);
           expect(scans, before + 1);

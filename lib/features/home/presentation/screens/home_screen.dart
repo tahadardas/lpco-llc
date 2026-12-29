@@ -19,7 +19,6 @@ import 'package:lpco_llc/core/widgets/app_network_image.dart';
 import 'package:lpco_llc/core/widgets/app_skeleton.dart';
 import 'package:lpco_llc/core/widgets/brand_app_bar.dart';
 import 'package:lpco_llc/core/widgets/glass.dart';
-import 'package:lpco_llc/core/theme/app_theme.dart';
 import 'package:lpco_llc/core/widgets/services_icon.dart';
 import 'package:lpco_llc/features/auth/presentation/cubit/auth_cubit.dart';
 import 'package:lpco_llc/features/cart/data/models/cart_item_model.dart';
@@ -1137,18 +1136,25 @@ BrandAppBar homeAppBar(
   required VoidCallback onScan,
   required Widget notifications,
 }) {
-  // Reserve equal space on both sides of the 66 px logo.
   final width = ((MediaQuery.sizeOf(context).width - 72) / 8).clamp(28.0, 48.0);
   return BrandAppBar(
     showMenu: true,
     titleSpacing: 0,
+    logoBesideMenu: true,
     actions: [
       for (final action in [
         IconButton(
           tooltip: Directionality.of(context) == TextDirection.rtl
               ? 'مركز الخدمات'
               : 'Service Center',
-          icon: const ServicesIcon(color: AppTheme.primaryColor),
+          icon: Builder(
+            builder: (context) => ServicesIcon(
+              color:
+                  IconTheme.of(context).color ??
+                  Theme.of(context).colorScheme.onSurface,
+              size: IconTheme.of(context).size ?? 24,
+            ),
+          ),
           onPressed: () {
             if (context.read<AuthCubit>().state is! Authenticated) {
               context.push(AppRoutePaths.loginRedirect(AppRoutePaths.services));

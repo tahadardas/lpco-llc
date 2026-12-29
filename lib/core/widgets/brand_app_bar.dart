@@ -13,6 +13,7 @@ class BrandAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   final String? title;
   final double? titleSpacing;
+  final bool logoBesideMenu;
   final bool showMenu;
   final bool showBack;
   final VoidCallback? onBack;
@@ -25,6 +26,7 @@ class BrandAppBar extends StatelessWidget implements PreferredSizeWidget {
     super.key,
     this.title,
     this.titleSpacing,
+    this.logoBesideMenu = false,
     this.showMenu = false,
     this.showBack = false,
     this.onBack,
@@ -36,7 +38,7 @@ class BrandAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AppBar(
+    final bar = AppBar(
       toolbarHeight: toolbarHeightValue,
       backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
@@ -108,10 +110,13 @@ class BrandAppBar extends StatelessWidget implements PreferredSizeWidget {
               ),
             ),
       titleSpacing: titleSpacing,
-      centerTitle: true,
+      centerTitle: !logoBesideMenu,
       actions: actions,
       bottom: bottom,
     );
+    return logoBesideMenu
+        ? Directionality(textDirection: TextDirection.rtl, child: bar)
+        : bar;
   }
 
   @override
