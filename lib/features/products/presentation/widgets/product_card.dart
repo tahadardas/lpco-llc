@@ -1,3 +1,5 @@
+import 'package:lpco_llc/app/router/app_routes.dart';
+import 'package:go_router/go_router.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter/services.dart';
@@ -452,15 +454,28 @@ class _ProductCardState extends State<ProductCard> {
   }
 
   Widget _buildGridPrimaryActionButton() {
-    final onPressed = _resolveGridPrimaryAction();
+    var onPressed = _resolveGridPrimaryAction();
     final requiresSelection = _requiresUnitSelection && _selectedUnit == null;
+    var icon = Icons.add_shopping_cart_rounded;
+    var actionLabel = 'إضافة إلى السلة';
+    // Each thing the button can do has its own icon and label.
+    if (widget.product.inStock && !_canAddToCart) {
+      if (onPressed != null) {
+        icon = Icons.tune_rounded;
+        actionLabel = 'اختر الخيارات';
+      } else if (widget.isGuest) {
+        icon = Icons.login_rounded;
+        actionLabel = 'سجل الدخول لعرض السعر';
+        onPressed = () => context.push(AppRoutePaths.login);
+      }
+    }
 
     return Tooltip(
-      message: requiresSelection ? 'اختر الوحدة أولاً' : 'إضافة إلى السلة',
+      message: requiresSelection ? 'اختر الوحدة أولاً' : actionLabel,
       child: Semantics(
         button: true,
         enabled: onPressed != null,
-        label: 'إضافة إلى السلة',
+        label: actionLabel,
         hint: requiresSelection ? 'اختر الوحدة أولاً' : null,
         child: SizedBox(
           width: double.infinity,
@@ -479,7 +494,7 @@ class _ProductCardState extends State<ProductCard> {
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
-            child: const Icon(Icons.add_shopping_cart_rounded, size: 20),
+            child: Icon(icon, size: 20),
           ),
         ),
       ),

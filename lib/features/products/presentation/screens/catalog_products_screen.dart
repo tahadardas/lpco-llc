@@ -362,7 +362,7 @@ class _CatalogProductsScreenState extends State<CatalogProductsScreen> {
               ? widget.title
               : (_isCategoryListing
                     ? 'المنتجات'
-                    : (_isBrandListing ? 'الماركة' : 'تصفح')),
+                    : (_isBrandListing ? _brandTitle() : 'تصفح')),
           showBack: true,
         ),
         body: BlocBuilder<SearchFilterCubit, SearchFilterState>(
@@ -623,6 +623,15 @@ class _CatalogProductsScreenState extends State<CatalogProductsScreen> {
     );
   }
 
+  String _brandTitle() {
+    final brand = _findCurrentBrand(
+      context.watch<ProductCubit>().state.brands,
+      widget.brandSlug?.trim() ?? '',
+    );
+    final name = brand?.name.trim() ?? '';
+    return name.isNotEmpty ? name : 'الماركة';
+  }
+
   Widget _resultsSummary(SearchFilterState state) {
     final hasQuery = state.query.search.trim().isNotEmpty;
     final isIdleSearch = _isIdleSearchState(state);
@@ -632,7 +641,7 @@ class _CatalogProductsScreenState extends State<CatalogProductsScreen> {
     final summary = isIdleSearch
         ? 'اكتشف مجموعتنا الرائعة'
         : hasQuery
-        ? 'نتائج البحث: "${state.query.search}"'
+        ? 'نتائج البحث: «\u2068${state.query.search.trim()}\u2069»'
         : _isScopedListing
         ? (normalizedTitle.isEmpty ? 'نتائج البحث' : 'قسم $normalizedTitle')
         : 'جميع المنتجات';

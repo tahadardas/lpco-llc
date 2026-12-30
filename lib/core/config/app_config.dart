@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
 class AppConfig {
+  /// Shown in the side menu. Keep equal to `version` in pubspec.yaml (tested).
+  static const String appVersion = '1.0.10';
+
   static String get baseUrl => const String.fromEnvironment(
     'BASE_URL',
     defaultValue: 'https://lpco-llc.com',

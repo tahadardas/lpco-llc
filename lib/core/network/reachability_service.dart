@@ -114,6 +114,18 @@ class ReachabilityService with WidgetsBindingObserver {
     }
   }
 
+  /// True only when mobile data is the sole connection.
+  Future<bool> isOnMobileData() async {
+    try {
+      final results = await _connectivity.checkConnectivity();
+      return results.contains(ConnectivityResult.mobile) &&
+          !results.contains(ConnectivityResult.wifi) &&
+          !results.contains(ConnectivityResult.ethernet);
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<ReachabilitySnapshot> _refreshInternal() async {
     final now = DateTime.now();
     _lastCheckTime = now;

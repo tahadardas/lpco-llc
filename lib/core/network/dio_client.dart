@@ -256,7 +256,19 @@ class DioClient {
 
   String _inFlightKey(RequestOptions options) {
     final scope = options.extra['session_scope']?.toString() ?? 'public';
-    return '$scope:${options.method}:${options.uri}';
+    return inFlightKeyFor(scope, options.method, options.uri);
+  }
+
+  /// `_t` only defeats HTTP caches: two refreshes running at the same moment
+  /// ask the server the same question, so they share one request.
+  @visibleForTesting
+  static String inFlightKeyFor(String scope, String method, Uri uri) {
+    final query = Map<String, List<String>>.of(uri.queryParametersAll)
+      ..remove('_t');
+    final target = query.length == uri.queryParametersAll.length
+        ? uri
+        : uri.replace(queryParameters: query);
+    return '$scope:$method:$target';
   }
 
   void _resolveInFlightResponse(

@@ -194,8 +194,8 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text(
-                        'الإجمالي:',
+                      Text(
+                        isGuest ? 'السعر' : 'الإجمالي:',
                         style: TextStyle(
                           color: Color(0xFF6F7786),
                           fontWeight: FontWeight.w700,
@@ -210,11 +210,11 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
                                 currencyCode: user?.currency ?? 'syp',
                               )
                             : '\u0627\u0644\u0633\u0639\u0631 \u063a\u064a\u0631 \u0645\u062a\u0627\u062d',
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: GlassStyle.fireRed,
                           fontWeight: FontWeight.w900,
-                          fontSize: 22,
-                          height: 1,
+                          fontSize: isGuest ? 15 : 22,
+                          height: isGuest ? 1.4 : 1,
                         ),
                       ),
                     ],
@@ -234,7 +234,7 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
                       disabledBackgroundColor: const Color(0xFFB9C1CD),
                       disabledForegroundColor: const Color(0xFFF4F7FB),
                     ),
-                    child: Text(isGuest ? 'تسجيل للدفع' : 'أضف إلى السلة'),
+                    child: Text(isGuest ? 'تسجيل الدخول' : 'أضف إلى السلة'),
                   ),
                 ),
               ],
